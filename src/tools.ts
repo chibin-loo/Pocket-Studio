@@ -4,7 +4,7 @@ import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { listGames, listPublicGames, rememberGame, type Game } from "./games.ts";
-import { inspectScript, playtestScript, readScriptScript, withSave, writeScriptScript } from "./luau.ts";
+import { inspectScript, playtestScript, readScriptsScript, withSave, writeScriptsScript } from "./luau.ts";
 import { formatPlaytest, formatSummary, isFailure, summarize, type TaskSummary } from "./results.ts";
 import {
   checkKey,
@@ -26,11 +26,8 @@ const EDITING_ONLY =
   "Physics and the place's own scripts do NOT run in a task, so this is for building and editing, not playtesting. (Use the playtest tool for that.)";
 const SAVE_LIMITS =
   "Saving publishes a new live version of the place, and may fail for places over about 8 MB or while someone has the place open in Team Create.";
-const RATE_LIMIT = "Roblox allows about 5 runs per minute, shared by all tools, so combine related work into one call.";
-
-const instancePath = z
-  .string()
-  .describe('Path such as game.ServerScriptService.Main. Write names that contain dots as game.Workspace["My.Part"].');
+const RATE_LIMIT =
+  "Counts as 1 of about 5 runs per minute that Roblox allows, so do as much as you can in one call. If the limit is reached, the call waits for up to a minute by itself.";
 
 const placeId = z
   .string()
@@ -58,6 +55,13 @@ async function choosePlace(requested: string | undefined): Promise<RobloxConfig>
   }
   if (isId(env.ROBLOX_UNIVERSE_ID)) return { apiKey, universeId: env.ROBLOX_UNIVERSE_ID, placeId: defaultPlace };
   return findPlace(apiKey, defaultPlace);
+}
+
+/** What readScriptsScript() in luau.ts returns. */
+interface ReadResult {
+  scripts: { path: string; class: string; source: string }[];
+  notShown: string[];
+  problems: string[];
 }
 
 type PlaceIds = Pick<RobloxConfig, "universeId" | "placeId">;
@@ -105,13 +109,13 @@ export function createServer(): McpServer {
 
 To make a game:
 1. Pick the place. Use list_games for an existing game or create_game for a new one, then pass its place_id to every tool. Without place_id, tools use the owner's default place, so make sure that is the one they mean.
-2. Build with a few large run_luau calls with save=true: first the map, then the scripts. Every run starts from the latest saved version, so unsaved changes are lost. Create scripts with Instance.new and set their Source. Put server code in ServerScriptService, shared modules and RemoteEvents in ReplicatedStorage, client code in StarterPlayer.StarterPlayerScripts, and screens in StarterGui. Anchor the map, include a SpawnLocation, and make controls and screens work by touch.
-3. Use playtest to check that the server scripts run without errors, and fix what it finds.
+2. For an existing game, start with read_scripts on "game", which returns all of its code in one run. Build with a few large run_luau calls with save=true: first the map, then the scripts. Every run starts from the latest saved version, so unsaved changes are lost. Create scripts with Instance.new and set their Source. Put server code in ServerScriptService, shared modules and RemoteEvents in ReplicatedStorage, client code in StarterPlayer.StarterPlayerScripts, and screens in StarterGui. Anchor the map, include a SpawnLocation, and make controls and screens work by touch.
+3. Use playtest to check that the server scripts run without errors. Then fix everything it finds in one write_scripts call.
 4. Give the user the play link. It opens the Roblox app. Only a real player can check movement, client scripts and screens, so ask them what they see.
 
 Keep it easy for the user: choose sensible defaults instead of asking many questions, and describe results in plain words without code. Only send them to a website when a tool result gives you the link. If the Roblox key is refused or a permission is missing, use check_setup.
 
-${RATE_LIMIT}`,
+Roblox allows about 5 runs per minute for run_luau, inspect_place, read_scripts and write_scripts together. Plan ahead and use as few calls as you can: several scripts per call, and one save for all changes. Every save is also a new live version of the game. The other tools don't count.`,
     },
   );
 
@@ -138,7 +142,7 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     "get_task",
     {
       title: "Get task",
-      description: `Get the state, return values, errors and logs of a script that was started earlier. Use it when another tool says a task is still running. It waits up to a minute for the task to finish. This does not run anything and does not count towards the limit of 5 runs per minute. Roblox keeps results for 24 hours. ${EDITING_ONLY} If the task included a save, the "save" field says whether it worked: saves may fail for places over about 8 MB.`,
+      description: `Get the state, return values, errors and logs of a script that was started earlier. Use it when another tool says a task is still running. It waits up to a minute for the task to finish. This does not run anything and does not count towards the limit of 5 runs per minute. Roblox keeps results for 24 hours. If the task included a save, the "save" field says whether it worked.`,
       inputSchema: z.object({
         task_path: z.string().describe('The taskPath from an earlier result. It starts with "universes/".'),
       }),
@@ -156,7 +160,7 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     "inspect_place",
     {
       title: "Inspect place",
-      description: `List the instances in the place as a JSON tree with names, class names, key properties and attributes. Use it to see what exists before editing. Read-only: it never changes or saves the place. It shows the saved version, not a running game: ${EDITING_ONLY} Large trees are cut off at 400 instances (truncated=true), so look at a deeper path with a small depth. childCount shows how many children an instance has even when they aren't listed. (When you do edit, note that saves may fail for places over about 8 MB.) ${RATE_LIMIT}`,
+      description: `List the instances in the place as a JSON tree with names, class names, key properties and attributes. Use it to see what exists before editing. Read-only: it never changes or saves the place. It shows the saved version, not a running game: ${EDITING_ONLY} Large trees are cut off at 400 instances (truncated=true), so look at a deeper path with a small depth. childCount shows how many children an instance has even when they aren't listed. ${RATE_LIMIT}`,
       inputSchema: z.object({
         path: z
           .string()
@@ -171,42 +175,69 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
   );
 
   server.registerTool(
-    "read_script",
+    "read_scripts",
     {
-      title: "Read script",
-      description: `Read the source code of a Script, LocalScript or ModuleScript. Read-only: it never changes or saves the place. ${EDITING_ONLY} (When you do edit, note that saves may fail for places over about 8 MB.) ${RATE_LIMIT}`,
-      inputSchema: z.object({ instance_path: instancePath, place_id: placeId }),
+      title: "Read scripts",
+      description: `Read the source code of many scripts in one run. Give the path of a script, or of a service or folder to read every script inside it. Use "game" to read all of the game's code. Read-only: it never changes or saves the place. ${RATE_LIMIT}`,
+      inputSchema: z.object({
+        paths: z
+          .array(z.string())
+          .min(1)
+          .max(50)
+          .describe('Paths such as game.ServerScriptService or game.ServerScriptService.Main. Write names that contain dots as game.Workspace["My.Part"].'),
+        place_id: placeId,
+      }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ instance_path, place_id }) =>
+    ({ paths, place_id }) =>
       answer(async () => {
-        const summary = await run(place_id, readScriptScript(instance_path));
-        const script = summary.returnValues?.[0] as { path: string; class: string; source: string } | undefined;
-        if (!script) return replyWith(summary);
-        // Plain text is easier to read than code squeezed into JSON. It is never cut
-        // short, because Claude may write it back.
-        return reply(`${script.class} ${script.path} (place version ${summary.placeVersion ?? "unknown"})\n\n${script.source}`);
+        const summary = await run(place_id, readScriptsScript(paths));
+        const result = summary.returnValues?.[0] as ReadResult | undefined;
+        if (!result) return replyWith(summary);
+        // Plain text is easier to read than code squeezed into JSON. A script is never
+        // cut short, because Claude may write it back.
+        const parts = result.scripts.map((script) => `=== ${script.class} ${script.path}\n${script.source}`);
+        if (parts.length === 0) parts.push("No scripts were found there.");
+        if (result.notShown.length > 0) parts.push(`=== Too long to include, so read these separately: ${result.notShown.join(", ")}`);
+        if (result.problems.length > 0) parts.push(`=== Problems: ${result.problems.join(" ")}`);
+        return reply(parts.join("\n\n"), result.scripts.length === 0 && result.problems.length > 0);
       }),
   );
 
   server.registerTool(
-    "write_script",
+    "write_scripts",
     {
-      title: "Write script",
-      description: `Replace the whole source code of an existing Script, LocalScript or ModuleScript. Read it with read_script first, and send the complete new source, not just the changed part. To create a new script, use run_luau with Instance.new. ${EDITING_ONLY}
+      title: "Write scripts",
+      description: `Change the code of one or more existing scripts in one run, with one save. Read them with read_scripts first. For small changes, give "edits", which replace pieces of text: "find" must match the current code exactly and appear only once. To rewrite a script, give its complete new "source" instead. Either every change is saved or none. To create a new script, use run_luau with Instance.new.
 
-With save=true (the default), the code is checked for syntax errors and then the place is saved. ${SAVE_LIMITS} Check the "save" field of the result to see whether it worked. With save=false the change is thrown away when the task ends, which is only useful as a trial run. ${RATE_LIMIT}`,
+With save=true (the default), the code is checked for syntax errors and then the place is saved. ${SAVE_LIMITS} Check the "save" field of the result to see whether it worked. With save=false the changes are thrown away, which is only useful as a trial run. ${RATE_LIMIT}`,
       inputSchema: z.object({
-        instance_path: instancePath,
-        source: z.string().describe("The complete new source code."),
+        scripts: z
+          .array(
+            z.object({
+              path: z.string().describe("Path such as game.ServerScriptService.Main."),
+              edits: z
+                .array(z.object({ find: z.string().min(1), replace: z.string() }))
+                .optional()
+                .describe("Pieces of text to replace, applied in order."),
+              source: z.string().optional().describe("The complete new source code, instead of edits."),
+            }),
+          )
+          .min(1)
+          .max(50),
         save: z.boolean().default(true).describe("Save the place as a new live version."),
         place_id: placeId,
       }),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    ({ instance_path, source, save, place_id }) =>
+    ({ scripts, save, place_id }) =>
       answer(async () => {
-        const script = writeScriptScript(instance_path, source);
+        for (const { path, source, edits } of scripts) {
+          if ((source === undefined) === !edits?.length) {
+            throw new RobloxError(`Give either "source" or "edits" for ${path}, not both or neither. Nothing was changed.`);
+          }
+        }
+        const script = writeScriptsScript(scripts);
         return replyWith(await run(place_id, save ? withSave(script) : script));
       }),
   );
@@ -231,7 +262,7 @@ With save=true (the default), the code is checked for syntax errors and then the
         const place = await choosePlace(place_id);
         const task = await runOnTestServer(place, playtestScript(check, seconds), seconds + 30);
         if (task.state !== "COMPLETE") {
-          return reply(JSON.stringify({ state: task.state, error: task.error }, null, 1), true);
+          return reply(JSON.stringify({ state: task.state, error: task.error }), true);
         }
         return reply(formatPlaytest(task.output?.results?.[0]));
       }),
@@ -271,7 +302,7 @@ With save=true (the default), the code is checked for syntax errors and then the
           playLink: playPage(place),
           notes,
         };
-        return reply(JSON.stringify(result, null, 1));
+        return reply(JSON.stringify(result));
       }),
   );
 
@@ -297,7 +328,7 @@ With save=true (the default), the code is checked for syntax errors and then the
           otherPublicGames = "Roblox could not list these right now.";
         }
         const result = { defaultPlaceId: getDefaultPlace(), createdGames, otherPublicGames };
-        return reply(JSON.stringify(result, null, 1));
+        return reply(JSON.stringify(result));
       }),
   );
 
@@ -323,7 +354,7 @@ With save=true (the default), the code is checked for syntax errors and then the
             "The user must never paste the key into this chat.",
           ],
         };
-        return reply(JSON.stringify(result, null, 1));
+        return reply(JSON.stringify(result));
       }),
   );
 

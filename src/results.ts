@@ -112,18 +112,17 @@ export function isFailure(summary: TaskSummary): boolean {
   return summary.error !== undefined || summary.save?.saved === false;
 }
 
-/** Writes the summary as JSON, cutting off return values that are too long to read. */
+/**
+ * Writes the summary as JSON, cutting off return values that are too long to read.
+ * There are no line breaks or indents, because they use up the user's Claude limits.
+ */
 export function formatSummary(summary: TaskSummary): string {
   const values = JSON.stringify(summary.returnValues ?? []);
-  if (values.length <= MAX_RESULT_CHARS) return JSON.stringify(summary, null, 1);
-  return JSON.stringify(
-    {
-      ...summary,
-      returnValues: `${values.slice(0, MAX_RESULT_CHARS)}... (TRUNCATED: ${values.length} characters in total. Return less data.)`,
-    },
-    null,
-    1,
-  );
+  if (values.length <= MAX_RESULT_CHARS) return JSON.stringify(summary);
+  return JSON.stringify({
+    ...summary,
+    returnValues: `${values.slice(0, MAX_RESULT_CHARS)}... (TRUNCATED: ${values.length} characters in total. Return less data.)`,
+  });
 }
 
 /** Test servers return text, so unpack the JSON that playtestScript() in luau.ts sent. */
@@ -135,7 +134,7 @@ export function formatPlaytest(result: unknown): string {
   } catch {
     return String(result);
   }
-  return JSON.stringify(value ?? null, null, 1);
+  return JSON.stringify(value ?? null);
 }
 
 function formatLogs(logs: LogMessage[]): string[] {

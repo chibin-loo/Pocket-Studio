@@ -89,7 +89,7 @@ When Claude has saved the game, tap the play link to try it in the Roblox app. T
 - "Add a shop where players spend coins on speed."
 - "The button is hidden behind my thumb. Move it up."
 
-Claude asks before it uses a tool. Be careful with "always allow" for `run_luau` and `write_script`, because those two can change your games.
+Claude asks before it uses a tool. Be careful with "always allow" for `run_luau` and `write_scripts`, because those two can change your games.
 
 New games are private at first. To let others play, change that in the [Creator Dashboard](https://create.roblox.com/dashboard/creations). Roblox asks for an age check before you can share a game with trusted friends and players over 16. Reaching younger players takes more, such as a verified account, a paid subscription or a fee, and a review. See [Roblox's publishing requirements](https://create.roblox.com/docs/production/publishing/kids-and-select).
 
@@ -112,8 +112,8 @@ You can also open the game in Roblox Studio on a computer to look around. Close 
 | `create_game` | Creates a new game | Makes a new one |
 | `list_games` | Finds the games Claude made and your public games | No |
 | `run_luau` | Builds things, adds scripts, and saves | Yes |
-| `write_script` | Replaces a script's code and saves | Yes |
-| `read_script` | Reads a script's code | No |
+| `write_scripts` | Changes the code of one or more scripts and saves once | Yes |
+| `read_scripts` | Reads many scripts, or all of the game's code, at once | No |
 | `inspect_place` | Lists what is in the game | No |
 | `playtest` | Runs the game on a private test server and reports errors | No |
 | `get_task` | Checks on a build that takes longer | No |
@@ -125,7 +125,7 @@ If your scripts use DataStores, which hold real player data, then `run_luau` and
 
 ## Limits
 
-- Roblox allows about **5 builds or edits per minute**. Claude waits when it has to.
+- Roblox allows about **5 runs per minute**. Building, reading code and changing code all count, but playtests don't. Pocket Studio combines work into few runs and waits for up to a minute when it has to. You can help by asking for several changes in one message.
 - Saving may fail for games over about **8 MB**.
 - Saving is blocked while someone has the game open in Roblox Studio with Team Create.
 - `playtest` uses a Roblox feature that is still in beta, so it may stop working or change.

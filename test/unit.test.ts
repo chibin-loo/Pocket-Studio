@@ -83,8 +83,33 @@ test("a rate-limited request is retried", async () => {
 });
 
 test("a lasting rate limit gives a clear message", async () => {
-  fakeRoblox(() => new Response("", { status: 429, headers: { "retry-after": "45" } }));
-  await assert.rejects(createTask(config, "return 1"), /did NOT run.*Wait 45 seconds/);
+  const calls = fakeRoblox(() => new Response("", { status: 429, headers: { "retry-after": "90" } }));
+  await assert.rejects(createTask(config, "return 1"), /did NOT run.*Wait 90 seconds/);
+  assert.equal(calls.length, 1);
+});
+
+test("a rate limit that never ends isn't retried forever", async () => {
+  const calls = fakeRoblox(() => new Response("", { status: 429, headers: { "retry-after": "0.001" } }));
+  await assert.rejects(createTask(config, "return 1"), /did NOT run/);
+  assert.equal(calls.length, 8);
+});
+
+test("starting a script waits out the minute that Roblox asks for", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const header of ["retry-after", "x-ratelimit-reset"]) {
+    const calls = fakeRoblox(
+      () => new Response("", { status: 429, headers: { [header]: "60" } }),
+      () => Response.json({ path: taskPath, state: "QUEUED" }),
+    );
+    const task = createTask(config, "return 1");
+    await new Promise(setImmediate);
+    t.mock.timers.tick(59_000);
+    await new Promise(setImmediate);
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(1000);
+    assert.equal((await task).path, taskPath);
+    assert.equal(calls.length, 2);
+  }
 });
 
 test("starting a script is never retried after a lost connection or server error", async () => {

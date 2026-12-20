@@ -11,8 +11,14 @@ const SCRIPT_TIMEOUT = "300s";
 /** How long a tool call waits for a script before telling Claude to check back later. */
 const MAX_WAIT_MS = 60_000;
 
-/** The longest single pause before retrying a request that Roblox turned away. */
-const MAX_RETRY_PAUSE_MS = 20_000;
+/**
+ * How long one request may wait for a rate limit, in total. Starting a script may wait
+ * for the next minute, because that is the tightest limit. Together with MAX_WAIT_MS
+ * this must stay below 240 seconds, when Claude gives up on a tool call.
+ * Docs: https://claude.com/docs/connectors/building
+ */
+const MAX_LIMIT_WAIT_MS = 40_000;
+const MAX_START_WAIT_MS = 70_000;
 
 const LUAU_PERMISSION = "universe.place.luau-execution-session:write";
 
@@ -166,7 +172,7 @@ export async function createTask(config: RobloxConfig, script: string): Promise<
     config.apiKey,
     "POST",
     `/cloud/v2/universes/${config.universeId}/places/${config.placeId}/luau-execution-session-tasks`,
-    { body: { script, timeout: SCRIPT_TIMEOUT }, permission: LUAU_PERMISSION },
+    { body: { script, timeout: SCRIPT_TIMEOUT }, permission: LUAU_PERMISSION, maxLimitWait: MAX_START_WAIT_MS },
   );
 }
 
@@ -295,6 +301,8 @@ interface RequestOptions {
   body?: unknown;
   /** The API key permission this needs, to mention if Roblox refuses. */
   permission?: string;
+  /** How long to wait for a rate limit before giving up, in milliseconds. */
+  maxLimitWait?: number;
 }
 
 /** Sends one request to Roblox, retrying when that is safe. */
@@ -302,7 +310,7 @@ async function request<T>(
   apiKey: string,
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
-  { body, permission = LUAU_PERMISSION }: RequestOptions = {},
+  { body, permission = LUAU_PERMISSION, maxLimitWait = MAX_LIMIT_WAIT_MS }: RequestOptions = {},
 ): Promise<T> {
   if (!apiKey) throw new RobloxError("ROBLOX_API_KEY is not set. Add it in the Cloudflare dashboard, as described in the README.");
 
@@ -310,6 +318,8 @@ async function request<T>(
   // a game even if the answer got lost, so doing it again could do it twice.
   const repeatable = method !== "POST";
   const maxAttempts = 4;
+  const maxLimitedAttempts = 8;
+  let waited = 0;
   for (let attempt = 1; ; attempt++) {
     let response: Response;
     try {
@@ -334,12 +344,15 @@ async function request<T>(
     if (response.ok) return (await response.json().catch(() => ({}))) as T;
 
     const rateLimited = response.status === 429;
-    const canRetry = rateLimited || (repeatable && response.status >= 500);
-    if (canRetry && attempt < maxAttempts) {
-      // Use the wait Roblox asks for, otherwise back off: 2, 4, then 8 seconds.
-      const retryAfter = Number(response.headers.get("retry-after"));
-      const pause = retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt;
-      if (pause <= MAX_RETRY_PAUSE_MS) {
+    const canRetry = rateLimited
+      ? attempt < maxLimitedAttempts
+      : repeatable && response.status >= 500 && attempt < maxAttempts;
+    if (canRetry) {
+      // Use the wait Roblox asks for, otherwise back off: 2, 4, 8 seconds and so on.
+      const asked = rateLimited ? secondsToWait(response) : 0;
+      const pause = 1000 * (asked || 2 ** attempt);
+      if (waited + pause <= maxLimitWait) {
+        waited += pause;
         await response.body?.cancel();
         await sleep(pause);
         continue;
@@ -349,6 +362,12 @@ async function request<T>(
   }
 }
 
+/** The wait that Roblox asks for after a rate limit, or 0 if it doesn't say. */
+function secondsToWait(response: Response): number {
+  const seconds = Number(response.headers.get("retry-after")) || Number(response.headers.get("x-ratelimit-reset"));
+  return seconds > 0 ? seconds : 0;
+}
+
 /** Turns a Roblox error response into a message that says what to do about it. */
 async function explainFailure(response: Response, permission: string): Promise<RobloxError> {
   const details = (await response.text().catch(() => "")).trim().slice(0, 500);
@@ -356,7 +375,7 @@ async function explainFailure(response: Response, permission: string): Promise<R
   const status = response.status;
 
   if (status === 429) {
-    const seconds = Number(response.headers.get("retry-after")) || 60;
+    const seconds = secondsToWait(response) || 60;
     return new RobloxError(
       `Roblox's rate limit was reached, so this did NOT run. About 5 scripts can start per minute, and 10 can be unfinished at once. Wait ${seconds} seconds, then try again, and combine several edits into one script where you can.`,
       status,

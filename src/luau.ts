@@ -49,6 +49,12 @@ const SAFE_TEXT = `local function __safeText(text, limit)
 	return if length then text else "(unreadable text)"
 end`;
 
+/** The services that can hold a game's scripts, as a Luau list. */
+const SCRIPT_SERVICES = `{
+	"Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage",
+	"StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "TextChatService",
+}`;
+
 /** Name of the table that reports how a save went, next to the script's own results. */
 export const SAVE_REPORT_KEY = "pocketStudioSave";
 
@@ -72,10 +78,7 @@ end
 
 local function __readSources()
 	local sources = {}
-	for _, name in {
-		"Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage",
-		"StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "TextChatService",
-	} do
+	for _, name in ${SCRIPT_SERVICES} do
 		for _, item in game:GetService(name):GetDescendants() do
 			if item:IsA("LuaSourceContainer") then
 				local ok, source = pcall(function()
@@ -332,30 +335,99 @@ end
 return { path = safeText(target:GetFullName()), instancesShown = count, truncated = truncated, tree = root }`;
 }
 
-const REQUIRE_SCRIPT = `
-if not target:IsA("LuaSourceContainer") then
-	error(\`{target:GetFullName()} is a {target.ClassName}, not a Script, LocalScript or ModuleScript.\`, 0)
-end`;
+/** The most source code to return at once. Claude accepts tool results of about 150,000 characters. */
+const MAX_SOURCE_CHARS = 120_000;
 
-export function readScriptScript(path: string): string {
-  return `${findTarget(path, { mustBeUnique: true })}
-${REQUIRE_SCRIPT}
-return { path = target:GetFullName(), class = target.ClassName, source = (target :: any).Source }`;
+/**
+ * Reads many scripts in one run. A path to anything else, such as a folder or "game",
+ * reads every script inside it. One wrong path doesn't stop the others.
+ */
+export function readScriptsScript(paths: string[]): string {
+  const blocks = paths.map(
+    (path) => `
+do
+	local ok, problem = pcall(function()${findTarget(path, { mustBeUnique: true })}
+		__collect(target)
+	end)
+	if not ok then
+		table.insert(__problems, tostring(problem))
+	end
+end`,
+  );
+  return `local __scripts, __notShown, __problems, __seen, __total = {}, {}, {}, {}, 0
+local function __add(item)
+	if __seen[item] or not item:IsA("LuaSourceContainer") then
+		return
+	end
+	__seen[item] = true
+	local source = (item :: any).Source
+	if __total + #source > ${MAX_SOURCE_CHARS} and #__scripts > 0 then
+		table.insert(__notShown, item:GetFullName())
+		return
+	end
+	__total += #source
+	table.insert(__scripts, { path = item:GetFullName(), class = item.ClassName, source = source })
+end
+local function __collect(target)
+	if target == game then
+		for _, name in ${SCRIPT_SERVICES} do
+			__collect(game:GetService(name))
+		end
+		return
+	end
+	__add(target)
+	for _, item in target:GetDescendants() do
+		__add(item)
+	end
+end
+${blocks.join("\n")}
+return { scripts = __scripts, notShown = __notShown, problems = __problems }`;
 }
 
-export function writeScriptScript(path: string, source: string): string {
-  return `${findTarget(path, { mustBeUnique: true })}
-${REQUIRE_SCRIPT}
-local newSource = ${luauString(source)}
-local oldLines = #string.split((target :: any).Source, "\\n");
-(target :: any).Source = newSource
-if (target :: any).Source ~= newSource then
-	error("Roblox did not accept the new source.", 0)
+/** A change to one script: either all of its new code, or pieces of text to replace. */
+export interface ScriptChange {
+  path: string;
+  source?: string | undefined;
+  edits?: { find: string; replace: string }[] | undefined;
+}
+
+/** Changes many scripts in one run. Any mistake stops the run, so a save keeps all changes or none. */
+export function writeScriptsScript(changes: ScriptChange[]): string {
+  const blocks = changes.map(({ path, source, edits = [] }) => {
+    const list = edits.map(({ find, replace }) => `{ find = ${luauString(find)}, replace = ${luauString(replace)} },`);
+    return `
+do${findTarget(path, { mustBeUnique: true })}
+	__change(target, ${source === undefined ? "nil" : luauString(source)}, { ${list.join(" ")} })
+end`;
+  });
+  return `local __changed = {}
+local function __change(target, newSource, edits)
+	local path = target:GetFullName()
+	if not target:IsA("LuaSourceContainer") then
+		error(\`{path} is a {target.ClassName}, not a Script, LocalScript or ModuleScript. Nothing was saved.\`, 0)
+	end
+	local oldSource = (target :: any).Source
+	newSource = newSource or oldSource
+	for number, edit in edits do
+		local first, last = string.find(newSource, edit.find, 1, true)
+		if not first then
+			error(\`{path}, edit {number}: that text is not in the script. Read it again and copy the text exactly. Nothing was saved.\`, 0)
+		elseif string.find(newSource, edit.find, first + 1, true) then
+			error(\`{path}, edit {number}: that text is in the script more than once. Include more of the lines around it. Nothing was saved.\`, 0)
+		end
+		newSource = string.sub(newSource, 1, first - 1) .. edit.replace .. string.sub(newSource, last + 1)
+	end
+	(target :: any).Source = newSource
+	if (target :: any).Source ~= newSource then
+		error(\`Roblox did not accept the new code of {path}. Nothing was saved.\`, 0)
+	end
+	table.insert(__changed, {
+		path = path,
+		class = target.ClassName,
+		oldLines = #string.split(oldSource, "\\n"),
+		newLines = #string.split(newSource, "\\n"),
+	})
 end
-return {
-	path = target:GetFullName(),
-	class = target.ClassName,
-	oldLines = oldLines,
-	newLines = #string.split(newSource, "\\n"),
-}`;
+${blocks.join("\n")}
+return __changed`;
 }
