@@ -49,8 +49,13 @@ This key works on **all** of your games, including ones that Claude creates late
    | --- | --- |
    | `ROBLOX_API_KEY` | The key from step 1 |
    | `ALLOWED_GITHUB_USERS` | Your GitHub **username**, not your email |
-4. Tap the deploy button and wait a few minutes.
-5. Open your new server from the Cloudflare page. Its address looks like `https://pocket-studio.something.workers.dev`.
+4. Tap the deploy button and wait until the build shows a green check mark. This takes about a minute.
+5. Tap the **Overview** tab. Your server's address is at the top, and looks like `pocket-studio.something.workers.dev`. Tap it.
+
+   - **If it says "No URLs enabled"**, reload the page. If that doesn't help, open the **Domains** tab (swipe the row of tabs to find it) and turn on the switch next to **Production**. If Cloudflare asks for a subdomain, choose any short name.
+   - **If the address doesn't open**, wait five minutes and try again. A new address needs a little time before it works.
+
+You should now see a page called **Step 1 of 2: set up sign-in**. You are done with Cloudflare, and don't need its **Add Domain**, **Add Route** or **Enable Access** buttons. Save your server's address, for example as a bookmark.
 
 ### Step 3: Connect Claude
 
@@ -62,9 +67,17 @@ Your server's page walks you through this:
 
 If nothing happens in the Claude app, go back and tap **Add it in the browser instead**. The connector shows up in the app too, if you use the same Claude account.
 
+### Check that it works
+
+Start a new chat in the Claude app and send:
+
+> "Use Pocket Studio to check my setup."
+
+Claude should answer that your Roblox key works and has every permission. If Claude doesn't find Pocket Studio, turn on the connector in the chat's **+** menu.
+
 ## Make your first game
 
-Start a new chat in the Claude app and say what you want. If Claude doesn't find Pocket Studio, turn on the connector in the chat's **+** menu.
+Start a new chat in the Claude app and say what you want:
 
 > "Use Pocket Studio to create a new game called Lava Run. Make a short obby with checkpoints."
 
@@ -81,6 +94,16 @@ Claude asks before it uses a tool. Be careful with "always allow" for `run_luau`
 New games are private at first. To let others play, change that in the [Creator Dashboard](https://create.roblox.com/dashboard/creations). Roblox asks for an age check before you can share a game with trusted friends and players over 16. Reaching younger players takes more, such as a verified account, a paid subscription or a fee, and a review. See [Roblox's publishing requirements](https://create.roblox.com/docs/production/publishing/kids-and-select).
 
 To continue another day, just say "continue my game Lava Run". Claude can find the games it made and your public games. For a private game that was made elsewhere, paste its link into the chat, and [turn on saving](#work-on-a-game-you-already-have) first.
+
+## See your progress
+
+You don't need Roblox Studio. There are three ways to look at your game:
+
+- **Play it.** Tap the play link, signed in to the Roblox account that made the key. If you were already playing, leave the game and join again to get the newest version.
+- **Ask Claude.** Say "show me what is in my game" or "playtest it and fix any errors".
+- **See every save.** In the [Creator Dashboard](https://create.roblox.com/dashboard/creations), open your game, then **Places**, then the place, then **Version History**.
+
+You can also open the game in Roblox Studio on a computer to look around. Close it before Claude saves again, because an open Team Create session blocks saving. Don't publish from a Studio window that was open while Claude made changes, because that can replace Claude's work with your older copy.
 
 ## What Claude can do
 
@@ -148,6 +171,8 @@ Open the [Cloudflare dashboard](https://dash.cloudflare.com), then **Workers & P
 
 | Problem | What to try |
 | --- | --- |
+| "No URLs enabled" in Cloudflare | Reload the page. If it stays, open the **Domains** tab and turn on the switch next to **Production**. |
+| Your server's address doesn't open | If it is new, wait five minutes and try again. You don't need to deploy again. |
 | "Almost ready" | Keep the page open for a minute. If it stays, open your server's address and tap **Continue to GitHub** again. |
 | "The GitHub account ... may not use this server" | `ALLOWED_GITHUB_USERS` must be your exact GitHub username. Correct it in Cloudflare. |
 | It worked before, but not after a long break | Roblox turns off keys that weren't used for 60 days. Open your [keys](https://create.roblox.com/dashboard/credentials), edit the key, turn it off and on again, and save. |
