@@ -1,4 +1,5 @@
-// Settings for Cloudflare. This file is safe to share: secrets do NOT go here.
+// Settings for Cloudflare. Your keys and settings do NOT go here: you enter them
+// when you deploy, and can change them later in the Cloudflare dashboard.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
 
@@ -11,24 +12,9 @@
   "workers_dev": true,
   "preview_urls": false,
 
-  // ---- FILL THESE IN ----
-  "vars": {
-    // Both numbers are in the address bar when you open your place in the
-    // Creator Dashboard (the README shows where).
-    "ROBLOX_UNIVERSE_ID": "",
-    "ROBLOX_PLACE_ID": "",
+  // Keep settings that were added in the dashboard when deploying again.
+  "keep_vars": true,
 
-    // GitHub usernames that may use this server, separated by commas,
-    // for example "alice" or "alice,bob". While it is empty, nobody can sign in.
-    "ALLOWED_GITHUB_USERS": ""
-  },
-
-  // Storage for sign-in sessions. Leave this as it is: the first deploy creates
-  // the storage for you and adds its "id" here.
+  // Storage for sign-ins. The first deploy creates it.
   "kv_namespaces": [{ "binding": "OAUTH_KV" }]
-
-  // Secrets are set from the command line, never written in a file you share:
-  //   npx wrangler secret put ROBLOX_API_KEY
-  //   npx wrangler secret put GITHUB_CLIENT_ID
-  //   npx wrangler secret put GITHUB_CLIENT_SECRET
 }

@@ -4,6 +4,19 @@
   "private": true,
   "description": "Edit a Roblox place by chatting with Claude, using a remote MCP server on Cloudflare Workers.",
   "type": "module",
+  "cloudflare": {
+    "bindings": {
+      "ROBLOX_API_KEY": {
+        "description": "Your Roblox key. [Open this link](https://create.roblox.com/dashboard/credentials?prefill=1&scope=universe.place.luau-execution-session%3A*%3Aread%2Cwrite&scope=universe%3A*%3Awrite&scope=universe.place%3A*%3Awrite) to make one with the right permissions."
+      },
+      "ALLOWED_GITHUB_USERS": {
+        "description": "Your **GitHub username** (not your email). Only people listed here can use the server. Separate several with commas."
+      },
+      "OAUTH_KV": {
+        "description": "Storage for sign-ins. Keep the suggested name."
+      }
+    }
+  },
   "engines": {
     "node": ">=22.19.0"
   },

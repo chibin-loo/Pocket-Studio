@@ -46,16 +46,106 @@ export const SAVE_REPORT_KEY = "pocketStudioSave";
  * the place is saved, then the script's own results are passed on. If the script has
  * an error, it stops before the save and nothing is kept.
  *
+ * Before saving, every game script that was added or changed is checked for syntax
+ * errors, so a typo can't break the live game. The check loads the code in a temporary
+ * ModuleScript that returns before any of it runs.
+ *
  * The script starts on line 1 so that line numbers in error messages stay correct.
  */
 export function withSave(script: string): string {
   return `local function __main(...) ${script}
 end
+
+local function __readSources()
+	local sources = {}
+	for _, name in {
+		"Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage",
+		"StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams",
+	} do
+		for _, item in game:GetService(name):GetDescendants() do
+			if item:IsA("LuaSourceContainer") then
+				local ok, source = pcall(function()
+					return (item :: any).Source
+				end)
+				if ok then
+					sources[item] = source
+				end
+			end
+		end
+	end
+	return sources
+end
+
+local function __hasValidSyntax(name, source)
+	return (pcall(function()
+		local module = Instance.new("ModuleScript")
+		module.Name = name;
+		(module :: any).Source = "do return true end " .. source;
+		(require :: any)(module)
+	end))
+end
+
+local __before = __readSources()
 local __results = table.pack(__main(...))
-local __ok, __err = pcall(function()
-	game:GetService("AssetService"):SavePlaceAsync()
-end)
-return { ${SAVE_REPORT_KEY} = { ok = __ok, error = if __ok then nil else tostring(__err) } }, table.unpack(__results, 1, __results.n)`;
+
+local __broken = {}
+if __hasValidSyntax("PocketStudioCheck", "") then -- only trust the check if it works at all
+	for item, source in __readSources() do
+		if __before[item] ~= source and not __hasValidSyntax(item.Name, source) then
+			table.insert(__broken, item:GetFullName())
+		end
+	end
+end
+
+local __report
+if #__broken > 0 then
+	__report = { ok = false, brokenScripts = __broken }
+else
+	local ok, err = pcall(function()
+		game:GetService("AssetService"):SavePlaceAsync()
+	end)
+	__report = { ok = ok, error = if ok then nil else tostring(err) }
+end
+return { ${SAVE_REPORT_KEY} = __report }, table.unpack(__results, 1, __results.n)`;
+}
+
+/**
+ * Script for a test server: lets the game run for a while, runs an optional check,
+ * and collects what the game printed. Results there are text, so it returns JSON.
+ */
+export function playtestScript(check: string, seconds: number): string {
+  return `local function __check(...) ${check}
+end
+task.wait(${Math.trunc(seconds)})
+local __checked = table.pack(pcall(__check, ...))
+
+local __logs = { errors = {}, warnings = {}, output = {} }
+local __kinds = {
+	[Enum.MessageType.MessageError] = __logs.errors,
+	[Enum.MessageType.MessageWarning] = __logs.warnings,
+	[Enum.MessageType.MessageOutput] = __logs.output,
+}
+local __history = game:GetService("LogService"):GetLogHistory()
+for _, entry in __history do
+	local list = __kinds[entry.messageType]
+	if list and #list < 50 then
+		local text = string.sub(entry.message, 1, 500)
+		table.insert(list, if utf8.len(text) then text else "(unreadable text)")
+	end
+end
+
+local __HttpService = game:GetService("HttpService")
+local __value = __checked[2]
+if not pcall(function() __HttpService:JSONEncode({ __value }) end) then
+	__value = tostring(__value)
+end
+return __HttpService:JSONEncode({
+	checkPassed = __checked[1],
+	checkResult = __value,
+	errors = __logs.errors,
+	warnings = __logs.warnings,
+	output = __logs.output,
+})`;
 }
 
 /** Luau that sets "target" to the instance at the given path. */

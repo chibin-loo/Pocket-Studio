@@ -1,7 +1,7 @@
 // Turns a Roblox task into the answer that Claude sees.
 
 import { SAVE_REPORT_KEY } from "./luau.ts";
-import { getLogs, isFinished, placeVersion, type LogMessage, type RobloxConfig, type Task } from "./roblox.ts";
+import { getLogs, isFinished, placeVersion, type LogMessage, type Task } from "./roblox.ts";
 
 const MAX_LOG_CHARS = 20_000;
 const MAX_RESULT_CHARS = 100_000;
@@ -11,6 +11,13 @@ export interface SaveOutcome {
   message: string;
 }
 
+/** What withSave() in luau.ts reports. */
+interface SaveReport {
+  ok?: boolean;
+  error?: string;
+  brokenScripts?: string[];
+}
+
 const SAVE_HELP =
   'Common causes: "Allow place to be updated using Save Place API" is turned off in the place\'s Permissions page in the Creator Dashboard, someone has the place open in a Team Create session in Studio, or the place is larger than about 8 MB.';
 
@@ -18,10 +25,13 @@ const SAVE_HELP =
  * Works out whether a save really happened. Roblox can report success even when the
  * upload failed, and then the only sign is an error in the logs, so we check both.
  */
-export function readSaveOutcome(
-  report: { ok?: boolean; error?: string },
-  logs: LogMessage[] | undefined,
-): SaveOutcome {
+export function readSaveOutcome(report: SaveReport, logs: LogMessage[] | undefined): SaveOutcome {
+  if (report.brokenScripts) {
+    return {
+      saved: false,
+      message: `NOT saved, because these scripts have syntax errors: ${report.brokenScripts.join(", ")}. The logs show the line numbers. None of the changes were kept, so fix the code and run everything again.`,
+    };
+  }
   if (!report.ok) {
     return { saved: false, message: `NOT saved. Roblox said: ${report.error ?? "unknown error"}. ${SAVE_HELP}` };
   }
@@ -55,7 +65,7 @@ export interface TaskSummary {
 }
 
 /** Collects the state, return values, save outcome and logs of a task. */
-export async function summarize(config: RobloxConfig, task: Task): Promise<TaskSummary> {
+export async function summarize(apiKey: string, task: Task): Promise<TaskSummary> {
   const summary: TaskSummary = { taskPath: task.path, state: task.state, placeVersion: placeVersion(task.path) };
 
   if (!isFinished(task)) {
@@ -66,7 +76,7 @@ export async function summarize(config: RobloxConfig, task: Task): Promise<TaskS
 
   let logs: LogMessage[] | undefined;
   try {
-    logs = await getLogs(config, task.path);
+    logs = await getLogs(apiKey, task.path);
     summary.logs = formatLogs(logs);
   } catch (error) {
     // The result matters more than the logs, so still return it.
@@ -91,7 +101,7 @@ export async function summarize(config: RobloxConfig, task: Task): Promise<TaskS
   if (typeof first === "object" && first !== null && SAVE_REPORT_KEY in first) {
     // Added by withSave() in luau.ts. The script's own results come after it.
     results.shift();
-    summary.save = readSaveOutcome((first as Record<string, { ok?: boolean; error?: string }>)[SAVE_REPORT_KEY]!, logs);
+    summary.save = readSaveOutcome((first as Record<string, SaveReport>)[SAVE_REPORT_KEY]!, logs);
   }
   summary.returnValues = results;
   return summary;
@@ -114,6 +124,18 @@ export function formatSummary(summary: TaskSummary): string {
     null,
     1,
   );
+}
+
+/** Test servers return text, so unpack the JSON that playtestScript() in luau.ts sent. */
+export function formatPlaytest(result: unknown): string {
+  let value = result;
+  try {
+    // Roblox may put quotes around text results, which makes it JSON inside JSON.
+    for (let layer = 0; layer < 2 && typeof value === "string"; layer++) value = JSON.parse(value);
+  } catch {
+    return String(result);
+  }
+  return JSON.stringify(value ?? null, null, 1);
 }
 
 function formatLogs(logs: LogMessage[]): string[] {

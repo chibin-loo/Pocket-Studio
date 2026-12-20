@@ -1,9 +1,9 @@
-// A small client for Roblox's Open Cloud "Luau Execution" API.
-// Docs: https://create.roblox.com/docs/cloud/reference/features/luau-execution
+// A small client for the parts of Roblox's Open Cloud API that we use.
 //
+// Luau Execution: https://create.roblox.com/docs/cloud/reference/features/luau-execution
 // The flow is: create a task, poll it until it finishes, then fetch its logs.
 
-const BASE_URL = "https://apis.roblox.com/cloud/v2";
+const BASE_URL = "https://apis.roblox.com";
 
 /** Roblox's maximum run time for one script. */
 const SCRIPT_TIMEOUT = "300s";
@@ -14,6 +14,9 @@ const MAX_WAIT_MS = 60_000;
 /** The longest single pause before retrying a request that Roblox turned away. */
 const MAX_RETRY_PAUSE_MS = 20_000;
 
+const LUAU_PERMISSION = "universe.place.luau-execution-session:write";
+
+/** The API key, and the place to work on. */
 export interface RobloxConfig {
   apiKey: string;
   universeId: string;
@@ -45,9 +48,86 @@ export class RobloxError extends Error {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export function isFinished(task: Task): boolean {
+// ---- Checking the key ----
+
+/** What each permission is for. The README's key link selects all of them. */
+const PERMISSIONS = [
+  { scope: "universe.place.luau-execution-session", operation: "write", use: "build, edit and test games" },
+  { scope: "universe.place.luau-execution-session", operation: "read", use: "read test results" },
+  { scope: "universe", operation: "write", use: "create new games" },
+  { scope: "universe.place", operation: "write", use: "name new games" },
+];
+
+/** Asks Roblox about the key, without using it on any game. An empty list of problems is good. */
+export async function checkKey(apiKey: string | undefined): Promise<{ userId?: string; problems: string[] }> {
+  if (!apiKey?.trim()) return { problems: ["No Roblox key is set."] };
+  // Docs: https://create.roblox.com/docs/cloud/auth/api-keys#introspect-api-keys
+  let response: Response;
+  try {
+    response = await fetch(`${BASE_URL}/api-keys/v1/introspect`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ apiKey }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new RobloxError("Could not reach Roblox to check the key. Try again in a moment.");
+  }
+  if ([400, 401, 403, 404].includes(response.status)) {
+    await response.body?.cancel();
+    return { problems: ["Roblox doesn't accept this key. It may be mistyped or deleted."] };
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new RobloxError(`Roblox could not check the key right now (${response.status}).`, response.status);
+  }
+
+  const key = (await response.json()) as {
+    authorizedUserId?: number | string;
+    enabled?: boolean;
+    expired?: boolean;
+    scopes?: { name?: string; operations?: string[] }[];
+  };
+  const problems: string[] = [];
+  if (key.enabled === false) problems.push("The key is turned off.");
+  if (key.expired) problems.push("The key has expired.");
+  for (const { scope, operation, use } of PERMISSIONS) {
+    const granted = key.scopes?.some((item) => item.name === scope && item.operations?.includes(operation));
+    if (!granted) problems.push(`The ${scope} permission is missing "${operation}". It is needed to ${use}.`);
+  }
+  return { userId: key.authorizedUserId ? String(key.authorizedUserId) : undefined, problems };
+}
+
+// ---- Choosing a place ----
+
+/** Gets the place ID out of a link to a game, or returns the text as it is. */
+export function placeIdFrom(text: string): string {
+  const link = /^https:\/\/(?:www\.|create\.)?roblox\.com\/(?:\S*\/)?(?:games|places)\/(\d+)/.exec(text.trim());
+  return link?.[1] ?? text.trim();
+}
+
+/** True for a real ID. "0" means "I don't have a game yet". */
+export const isId = (value: string | undefined): value is string => /^[1-9]\d*$/.test(value ?? "");
+
+/** Finds the game ("universe") that a place belongs to. */
+export async function findPlace(apiKey: string, placeId: string): Promise<RobloxConfig> {
+  if (!isId(placeId)) {
+    throw new RobloxError(`"${placeId}" is not a place ID. It should be a number, or a link such as https://www.roblox.com/games/123.`);
+  }
+  const { universeId } = await request<{ universeId: number | null }>(
+    apiKey,
+    "GET",
+    `/universes/v1/places/${placeId}/universe`,
+  );
+  if (!universeId) throw new RobloxError(`Roblox has no place with the ID ${placeId}.`);
+  return { apiKey, universeId: String(universeId), placeId };
+}
+
+// ---- Running scripts (Luau Execution) ----
+
+export function isFinished(task: { state: string }): boolean {
   return task.state === "COMPLETE" || task.state === "FAILED" || task.state === "CANCELLED";
 }
 
@@ -58,48 +138,37 @@ export function placeVersion(taskPath: string): number | undefined {
 }
 
 /**
- * Checks a task path that came from outside before it goes into a URL. It must be a
- * task of the configured place, so this can't be used to reach other Roblox APIs.
+ * Checks a task path that came from outside before it goes into a URL, so that
+ * it can't be used to reach other Roblox APIs.
  */
-export function checkTaskPath(config: RobloxConfig, taskPath: string): string {
+export function checkTaskPath(taskPath: string): string {
   const path = taskPath.trim().replace(/^\/+/, "");
-  const match =
-    /^universes\/(\d+)\/places\/(\d+)(?:\/versions\/\d+)?\/(?:luau-execution-session-tasks|luau-execution-sessions\/[\w-]+\/tasks)\/[\w-]+$/.exec(
+  if (
+    !/^universes\/\d+\/places\/\d+(\/versions\/\d+)?\/(luau-execution-session-tasks|luau-execution-sessions\/[\w-]+\/tasks)\/[\w-]+$/.test(
       path,
-    );
-  if (!match) {
+    )
+  ) {
     throw new RobloxError("That is not a task path. Use the taskPath value returned by run_luau.");
-  }
-  if (match[1] !== config.universeId || match[2] !== config.placeId) {
-    throw new RobloxError("That task belongs to a different place from the one this server is set up for.");
   }
   return path;
 }
 
 /** Starts a script on the latest version of the place. */
 export async function createTask(config: RobloxConfig, script: string): Promise<Task> {
-  for (const [name, value] of [
-    ["ROBLOX_UNIVERSE_ID", config.universeId],
-    ["ROBLOX_PLACE_ID", config.placeId],
-  ]) {
-    if (!/^\d+$/.test(value ?? "")) {
-      throw new RobloxError(`${name} is missing or is not a number. Set it in wrangler.jsonc, then deploy again.`);
-    }
-  }
   return request<Task>(
-    config,
+    config.apiKey,
     "POST",
-    `universes/${config.universeId}/places/${config.placeId}/luau-execution-session-tasks`,
-    { script, timeout: SCRIPT_TIMEOUT },
+    `/cloud/v2/universes/${config.universeId}/places/${config.placeId}/luau-execution-session-tasks`,
+    { body: { script, timeout: SCRIPT_TIMEOUT }, permission: LUAU_PERMISSION },
   );
 }
 
-export async function getTask(config: RobloxConfig, taskPath: string): Promise<Task> {
-  return request<Task>(config, "GET", taskPath);
+export async function getTask(apiKey: string, taskPath: string): Promise<Task> {
+  return request<Task>(apiKey, "GET", `/cloud/v2/${taskPath}`);
 }
 
 /** Polls until the task finishes, or returns it unfinished once maxWaitMs has passed. */
-export async function waitForTask(config: RobloxConfig, task: Task, maxWaitMs = MAX_WAIT_MS): Promise<Task> {
+export async function waitForTask(apiKey: string, task: Task, maxWaitMs = MAX_WAIT_MS): Promise<Task> {
   const deadline = Date.now() + maxWaitMs;
   let pause = 1000;
   while (!isFinished(task) && Date.now() + pause < deadline) {
@@ -107,53 +176,149 @@ export async function waitForTask(config: RobloxConfig, task: Task, maxWaitMs = 
     // Slow down to one check every 3 seconds. Cloudflare's free plan allows
     // 50 outgoing requests per tool call, and this stays well below that.
     pause = Math.min(pause + 1000, 3000);
-    task = await getTask(config, task.path);
+    task = await getTask(apiKey, task.path);
   }
   return task;
 }
 
 /** Everything the script printed, plus engine warnings and errors. */
-export async function getLogs(config: RobloxConfig, taskPath: string): Promise<LogMessage[]> {
+export async function getLogs(apiKey: string, taskPath: string): Promise<LogMessage[]> {
   const page = await request<{
     luauExecutionSessionTaskLogs?: { structuredMessages?: LogMessage[] }[];
-  }>(config, "GET", `${taskPath}/logs?view=STRUCTURED`);
+  }>(apiKey, "GET", `/cloud/v2/${taskPath}/logs?view=STRUCTURED`);
   return (page.luauExecutionSessionTaskLogs ?? []).flatMap((chunk) => chunk.structuredMessages ?? []);
 }
 
-/** Sends one request to Roblox, retrying when that is safe. */
-async function request<T>(config: RobloxConfig, method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-  if (!config.apiKey) {
-    throw new RobloxError("ROBLOX_API_KEY is not set. Run: npx wrangler secret put ROBLOX_API_KEY");
-  }
+// ---- Creating games ----
 
+/** Creates a new game from a template place. */
+export async function createGame(apiKey: string, templatePlaceId: number): Promise<RobloxConfig> {
+  const game = await request<{ universeId: number; rootPlaceId: number }>(
+    apiKey,
+    "POST",
+    "/universes/v1/universes/create",
+    { body: { templatePlaceId }, permission: "universe:write" },
+  );
+  return { apiKey, universeId: String(game.universeId), placeId: String(game.rootPlaceId) };
+}
+
+/** Renames a place. A game has the same name as its main place. */
+export async function renamePlace(config: RobloxConfig, displayName: string): Promise<void> {
+  await request(
+    config.apiKey,
+    "PATCH",
+    `/cloud/v2/universes/${config.universeId}/places/${config.placeId}?updateMask=displayName`,
+    { body: { displayName }, permission: "universe.place:write" },
+  );
+}
+
+// ---- Test servers (Game Server API, in beta) ----
+
+interface ServerTask {
+  path: string;
+  state: string;
+  error?: { code?: string; message?: string };
+  output?: { results?: unknown[] };
+}
+
+/**
+ * Starts a private test server, where the game's server scripts really run, then
+ * runs a script on it and stops the server again.
+ */
+export async function runOnTestServer(config: RobloxConfig, script: string, timeoutSeconds: number): Promise<ServerTask> {
+  const servers = `/game-runtime/v1/universes/${config.universeId}/places/${config.placeId}/game-servers`;
+  const server = await request<{ path: string }>(config.apiKey, "POST", servers, {
+    body: { serverType: "TEAM_TEST" },
+    permission: LUAU_PERMISSION,
+  });
+  const serverId = lastPart(server.path);
+
+  try {
+    // Roblox answers 404 while the server starts up, so keep trying for a while.
+    let task: ServerTask | undefined;
+    const startDeadline = Date.now() + 45_000;
+    while (!task) {
+      await sleep(3000);
+      try {
+        task = await request<ServerTask>(config.apiKey, "POST", `${servers}/${serverId}/tasks`, {
+          body: { script, timeoutSeconds },
+          permission: LUAU_PERMISSION,
+        });
+      } catch (error) {
+        const starting = error instanceof RobloxError && error.status === 404;
+        if (!starting) throw error;
+        if (Date.now() > startDeadline) throw new RobloxError("The test server took too long to start. Try again in a minute.");
+      }
+    }
+
+    const taskId = lastPart(task.path);
+    const deadline = Date.now() + (timeoutSeconds + 15) * 1000;
+    while (!isFinished(task)) {
+      if (Date.now() > deadline) throw new RobloxError("The test server did not finish in time. Try again with fewer seconds.");
+      await sleep(3000);
+      task = await request<ServerTask>(config.apiKey, "GET", `${servers}/${serverId}/tasks/${taskId}`, {
+        permission: "universe.place.luau-execution-session:read",
+      });
+    }
+    return task;
+  } finally {
+    // An idle server also stops by itself after three minutes, so a failure here is harmless.
+    await request(config.apiKey, "DELETE", `${servers}/${serverId}`).catch(() => {});
+  }
+}
+
+function lastPart(path: string): string {
+  const id = path.split("/").at(-1) ?? "";
+  if (!/^[\w-]+$/.test(id)) throw new RobloxError("Roblox sent an unexpected answer about the test server.");
+  return id;
+}
+
+// ---- Sending requests ----
+
+interface RequestOptions {
+  body?: unknown;
+  /** The API key permission this needs, to mention if Roblox refuses. */
+  permission?: string;
+}
+
+/** Sends one request to Roblox, retrying when that is safe. */
+async function request<T>(
+  apiKey: string,
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  path: string,
+  { body, permission = LUAU_PERMISSION }: RequestOptions = {},
+): Promise<T> {
+  if (!apiKey) throw new RobloxError("ROBLOX_API_KEY is not set. Add it in the Cloudflare dashboard, as described in the README.");
+
+  // Sending these twice does no harm. A POST may have started a script or created
+  // a game even if the answer got lost, so doing it again could do it twice.
+  const repeatable = method !== "POST";
   const maxAttempts = 4;
   for (let attempt = 1; ; attempt++) {
     let response: Response;
     try {
-      response = await fetch(`${BASE_URL}/${path}`, {
+      response = await fetch(BASE_URL + path, {
         method,
-        headers: { "x-api-key": config.apiKey, "content-type": "application/json" },
+        headers: { "x-api-key": apiKey, "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(30_000),
       });
     } catch {
-      // No answer. Reading again is harmless, but a POST may have started the
-      // script, so sending it twice could apply the same edit twice.
-      if (method === "GET" && attempt < maxAttempts) {
+      if (repeatable && attempt < maxAttempts) {
         await sleep(1000 * attempt);
         continue;
       }
       throw new RobloxError(
-        method === "GET"
+        repeatable
           ? "Could not reach Roblox. Try again in a moment."
-          : "Lost the connection to Roblox while starting the script. It may or may not have run: check the place before running it again.",
+          : "Lost the connection to Roblox while sending this. It may or may not have gone through: check before doing it again.",
       );
     }
 
-    if (response.ok) return (await response.json()) as T;
+    if (response.ok) return (await response.json().catch(() => ({}))) as T;
 
     const rateLimited = response.status === 429;
-    const canRetry = rateLimited || (method === "GET" && response.status >= 500);
+    const canRetry = rateLimited || (repeatable && response.status >= 500);
     if (canRetry && attempt < maxAttempts) {
       // Use the wait Roblox asks for, otherwise back off: 2, 4, then 8 seconds.
       const retryAfter = Number(response.headers.get("retry-after"));
@@ -164,12 +329,12 @@ async function request<T>(config: RobloxConfig, method: "GET" | "POST", path: st
         continue;
       }
     }
-    throw await explainFailure(response);
+    throw await explainFailure(response, permission);
   }
 }
 
 /** Turns a Roblox error response into a message that says what to do about it. */
-async function explainFailure(response: Response): Promise<RobloxError> {
+async function explainFailure(response: Response, permission: string): Promise<RobloxError> {
   const details = (await response.text().catch(() => "")).trim().slice(0, 500);
   const said = details ? ` Roblox said: ${details}` : "";
   const status = response.status;
@@ -189,13 +354,13 @@ async function explainFailure(response: Response): Promise<RobloxError> {
   }
   if (status === 403) {
     return new RobloxError(
-      `The API key is not allowed to do this (403). In the Creator Dashboard, check that it has the universe.place.luau-execution-session:write permission for this experience.${said}`,
+      `The API key is not allowed to do this (403). In the Creator Dashboard, check that the key has the ${permission} permission and may access this game.${said}`,
       status,
     );
   }
   if (status === 404) {
     return new RobloxError(
-      `Roblox could not find that (404). Check ROBLOX_UNIVERSE_ID and ROBLOX_PLACE_ID. Task results are deleted after 24 hours.${said}`,
+      `Roblox could not find that (404). Check the place ID. Task results are deleted after 24 hours.${said}`,
       status,
     );
   }

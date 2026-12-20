@@ -1,240 +1,206 @@
 # Pocket Studio
 
-Build and edit your Roblox game by chatting with Claude, even from your phone. You don't need Roblox Studio open, or a computer turned on.
+Make Roblox games by chatting with Claude on your phone. You don't need a computer or Roblox Studio, not even for the setup.
 
-Pocket Studio is a small server that you run for free on Cloudflare. Claude connects to it, and it runs Luau code in your place through Roblox's official Open Cloud API.
+> "Make me an obby with 10 stages, lava that resets you, and a stage counter. Test it and fix any errors."
 
-> "Add a row of 10 glowing lamps along the path in Workspace, and save it."
+Pocket Studio is a small server that you run for free on Cloudflare. Claude connects to it, and it builds in your game through Roblox's official Open Cloud API.
 
-**What it can't do:** physics and your game's own scripts don't run, so Claude can build and edit but can't playtest. Open the game in Roblox to try it.
+**Setup has three steps, all on your phone:** [make a key](#step-1-make-a-roblox-key), [deploy](#step-2-put-your-server-online), [connect Claude](#step-3-connect-claude).
 
 ## Before you start
 
-You need:
+You need free accounts on these sites:
 
-- A Roblox game that you own
-- A free [Cloudflare account](https://dash.cloudflare.com/sign-up)
-- A free [GitHub account](https://github.com/signup), used to sign in
-- A [Claude account](https://claude.ai). Free accounts can have one custom connector.
-- [Node.js](https://nodejs.org) 22.19 or newer (pick the LTS version)
-- A computer, for the setup only
+- [Roblox](https://www.roblox.com)
+- [GitHub](https://github.com/signup), which you use to sign in to your server
+- [Cloudflare](https://dash.cloudflare.com/sign-up), which runs your server
+- [Claude](https://claude.ai). Free accounts can have one custom connector.
 
 Good to know:
 
-- **Saving changes your live game.** Each save publishes a new version that players get. Try this on a test copy of your game first.
+- **Saving changes your live game.** Each save publishes a new version that players get. If you have a game with players, practice on a new game first.
 - **You can undo a save.** Roblox keeps every version. See [Undo a save](#undo-a-save).
-- **Keep your keys private.** Don't post them, share them in screenshots, or paste them into a chat.
+- **Keep your Roblox key private.** Don't post it, show it in screenshots, or paste it into a chat, including a chat with Claude.
 
-## Step 1: Get the code
+## Set up on your phone
 
-Download this project and unzip it (or use `git clone`). Open a terminal in the project folder and run:
+Start in **Safari** (or Chrome on Android), not inside another app. If a link in step 1 or 2 opens an app, go back and type the address into Safari instead.
 
-```
-npm install
-```
+### Step 1: Make a Roblox key
 
-Warnings about "install scripts" are fine. If Cloudflare's tool later suggests installing something called `cf`, you can ignore that too.
+1. Open **[this link](https://create.roblox.com/dashboard/credentials?prefill=1&scope=universe.place.luau-execution-session%3A*%3Aread%2Cwrite&scope=universe%3A*%3Awrite&scope=universe.place%3A*%3Awrite)** and sign in to Roblox. It opens the form for a new key with the right permissions chosen.
+2. Enter a name, such as `pocket-studio`.
+3. Tap **Save & Generate key**, then copy the key.
 
-## Step 2: Find your game's two IDs
+Leave **Restrict IP addresses** off, because Cloudflare doesn't use one fixed address. If the form shows no permissions, add the ones [listed here](#key-permissions).
 
-1. Open the [Creator Dashboard](https://create.roblox.com/dashboard/creations) and click your game.
-2. In the menu, open **Places** and click the place you want to edit.
-3. Look at the address bar. It contains both numbers:
+This key works on **all** of your games, including ones that Claude creates later. You can also [limit it to one game](#key-permissions).
 
-   ```
-   create.roblox.com/dashboard/creations/experiences/1234567890/places/9876543210/...
-                                                     ^ universe ID      ^ place ID
-   ```
+### Step 2: Put your server online
 
-4. Open `wrangler.jsonc` in a text editor and fill in the three settings. Keep the quotes:
+1. Tap this button:
 
-   ```jsonc
-   "ROBLOX_UNIVERSE_ID": "1234567890",
-   "ROBLOX_PLACE_ID": "9876543210",
-   "ALLOWED_GITHUB_USERS": "your-github-username"
-   ```
+   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/chibin-loo/pocket-studio)
+2. Sign in to Cloudflare, and connect your GitHub account when it asks. Cloudflare puts your own copy of this project there.
+3. Fill in two boxes, and leave everything else as it is:
 
-To let more than one person in, separate the names with commas: `"alice,bob"`. Everyone on the list can change your game.
-
-## Step 3: Allow saving
-
-Roblox blocks this kind of saving until you turn it on.
-
-1. In the Creator Dashboard, stay on the same **place** (not the whole game) and open **Permissions**.
-2. Turn on **Allow place to be updated using Save Place API**.
-
-The address of that page looks like this:
-`create.roblox.com/dashboard/creations/experiences/<universe ID>/places/<place ID>/permissions`
-
-## Step 4: Create a Roblox API key
-
-1. Open [API Keys](https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab) in the Creator Dashboard and click **Create API Key**.
-2. Give it a name, such as `pocket-studio`.
-3. Under **Access Permissions**, choose the API system for **Luau execution sessions**.
-4. Keep **Restrict by Experience** on, and select only your game.
-5. Under **Select Operations**, choose **write**, and also **read** if it is offered. The permission you need is called `universe.place.luau-execution-session:write`.
-6. Leave **Restrict IP addresses** off. Cloudflare doesn't use one fixed address, so a restricted key would stop working.
-7. Click **Save & Generate key**, and copy the key. Roblox may not show it again.
-
-If you set an expiry date, the server stops working on that day until you [replace the key](#change-something-later).
-
-## Step 5: Test the key
-
-1. Make a copy of `.dev.vars.example` and name the copy `.dev.vars`.
-2. Paste your key after `ROBLOX_API_KEY=` and save the file. It stays on your computer.
-3. Run:
-
-   ```
-   npm run test:key
-   ```
-
-`SUCCESS: your key works.` means you can go on. If it fails, the message says what to check.
-
-This test changes nothing. To also check that saving works, run `npm run test:save`. It **publishes a new version** of your place with the same contents as the last saved one, so close the place in Studio first.
-
-## Step 6: Put the server online
-
-```
-npx wrangler login
-npm run deploy
-```
-
-The first command opens your browser to sign in to Cloudflare. If the second asks you to register a `workers.dev` subdomain, say yes and pick any name.
-
-At the end it prints your server's address. Copy it:
-
-```
-https://pocket-studio.your-subdomain.workers.dev
-```
-
-The deploy also adds an `id` line to `wrangler.jsonc`. That is the storage it created for sign-ins, so leave it there.
-
-## Step 7: Create the GitHub sign-in
-
-This is how the server knows it's you.
-
-1. Open [GitHub's new OAuth app page](https://github.com/settings/applications/new).
-2. Fill it in, using **your** address from step 6:
-
-   | Field | Value |
+   | Box | What to enter |
    | --- | --- |
-   | Application name | `Pocket Studio` |
-   | Homepage URL | `https://pocket-studio.your-subdomain.workers.dev` |
-   | Authorization callback URL | `https://pocket-studio.your-subdomain.workers.dev/callback` |
+   | `ROBLOX_API_KEY` | The key from step 1 |
+   | `ALLOWED_GITHUB_USERS` | Your GitHub **username**, not your email |
+4. Tap the deploy button and wait a few minutes.
+5. Open your new server from the Cloudflare page. Its address looks like `https://pocket-studio.something.workers.dev`.
 
-3. Click **Register application**.
-4. Copy the **Client ID**.
-5. Click **Generate a new client secret** and copy that too.
+### Step 3: Connect Claude
 
-## Step 8: Give the server its secrets
+Your server's page walks you through this:
 
-Run these one at a time. Each one asks for a value: paste it and press Enter.
+1. Tap **Continue to GitHub**, then the green **Create GitHub App** button. This makes sure that only you can use your server. You come back to a page that also tells you whether your Roblox key works.
+2. Tap **Add to Claude**. Claude opens with everything filled in. Tap **Add**.
+3. Tap **Connect**, then **Allow**, and sign in to GitHub if it asks.
 
-```
-npx wrangler secret put ROBLOX_API_KEY
-npx wrangler secret put GITHUB_CLIENT_ID
-npx wrangler secret put GITHUB_CLIENT_SECRET
-```
+If nothing happens in the Claude app, go back and tap **Add it in the browser instead**. The connector shows up in the app too, if you use the same Claude account.
 
-Cloudflare stores them encrypted. They take effect right away, so you don't need to deploy again.
+## Make your first game
 
-## Step 9: Connect Claude
+Start a new chat in the Claude app and say what you want. If Claude doesn't find Pocket Studio, turn on the connector in the chat's **+** menu.
 
-Do this on the **website**, not in the mobile app.
+> "Use Pocket Studio to create a new game called Lava Run. Make a short obby with checkpoints."
 
-1. Open [claude.ai](https://claude.ai) and go to **Customize > Connectors**.
-2. Click **Add**, then **Add custom connector**.
-3. Paste your address with **/mcp** at the end:
+**For each new game, there is one thing Claude can't do for you.** Roblox only lets the server save after you turn on a setting. Claude gives you a link to the page. Open it and turn on **Allow place to be updated using Save Place API**, then tell Claude it's done.
 
-   ```
-   https://pocket-studio.your-subdomain.workers.dev/mcp
-   ```
+When Claude has saved the game, tap the play link to try it in the Roblox app. Tell Claude what you see, and it can change it:
 
-4. Follow the steps. If it asks for a sign-in method, choose **OAuth** with **Automatic registration (DCR)**.
-5. Click **Connect**, then **Allow**, and sign in to GitHub.
+- "The jumps on stage 3 are too far."
+- "Add a shop where players spend coins on speed."
+- "The button is hidden behind my thumb. Move it up."
 
-On a Team or Enterprise plan, an owner has to add the connector in the organization's settings first.
+Claude asks before it uses a tool. Be careful with "always allow" for `run_luau` and `write_script`, because those two can change your games.
 
-The connector now also works in the Claude app on your phone, if you use the same Claude account.
+New games are private at first. To let others play, change that in the [Creator Dashboard](https://create.roblox.com/dashboard/creations).
 
-## Try it
+To continue another day, just say "continue my game Lava Run". Claude can find the games it made and your public games. For a private game that was made elsewhere, paste its link into the chat, and [turn on saving](#work-on-a-game-you-already-have) first.
 
-Start a new chat, make sure the connector is turned on, and ask:
+## What Claude can do
 
-- "What's in my Workspace?"
-- "Read the script called Main in ServerScriptService and explain it."
-- "Make a 50-stud-wide stone platform with a spawn point on it, then save."
-
-Claude asks for permission before it uses a tool. Be careful with "always allow" for `run_luau` and `write_script`, because those two can change your game.
-
-## What Claude can use
-
-| Tool | What it does | Can change your game? |
+| Tool | What it does | Can change a game? |
 | --- | --- | --- |
-| `inspect_place` | Lists what is in the place | No |
+| `create_game` | Creates a new game | Makes a new one |
+| `list_games` | Finds the games Claude made and your public games | No |
+| `run_luau` | Builds things, adds scripts, and saves | Yes |
+| `write_script` | Replaces a script's code and saves | Yes |
 | `read_script` | Reads a script's code | No |
-| `write_script` | Replaces a script's code, and saves unless told not to | Yes |
-| `run_luau` | Runs any Luau code, and saves only if told to | Yes |
-| `get_task` | Checks on a script that is still running | No |
+| `inspect_place` | Lists what is in the game | No |
+| `playtest` | Runs the game on a private test server and reports errors | No |
+| `get_task` | Checks on a build that takes longer | No |
+| `check_setup` | Checks your Roblox key and says how to fix it | No |
 
-`run_luau` can also use your game's DataStores, which hold real player data. Changes to those happen right away, even without saving the place.
+`playtest` runs your game's server scripts, but nobody joins the game. It can't check how the game feels, what the screen looks like, or whether the controls work. That part is up to you.
+
+If your scripts use DataStores, which hold real player data, then `run_luau` and `playtest` can change that data even without saving the game.
 
 ## Limits
 
-- Roblox allows about **5 runs per minute**. If Claude goes over that, the tool tells it to wait.
-- A script can run for up to 5 minutes.
-- Saving may fail for places over about **8 MB**.
-- Saving is blocked while someone has the place open in Studio with Team Create. Unsaved work in Studio can also overwrite Claude's changes, so close Studio while you use this.
+- Roblox allows about **5 builds or edits per minute**. Claude waits when it has to.
+- Saving may fail for games over about **8 MB**.
+- Saving is blocked while someone has the game open in Roblox Studio with Team Create.
+- `playtest` uses a Roblox feature that is still in beta, so it may stop working or change.
 
 ## Undo a save
 
-1. In the Creator Dashboard, open your game, then **Places**, then your place.
+1. In the [Creator Dashboard](https://create.roblox.com/dashboard/creations), open your game, then **Places**, then the place.
 2. Open **Version History**.
 3. Find the version from before the change and restore it.
 
+## Work on a game you already have
+
+1. In the [Creator Dashboard](https://create.roblox.com/dashboard/creations), open your game, then **Places**, then the place.
+2. On its **Permissions** page, turn on **Allow place to be updated using Save Place API**.
+3. Copy the address from your browser and paste it into your chat with Claude. The number after `places/` is the place ID:
+
+   ```
+   https://create.roblox.com/dashboard/creations/experiences/1234567890/places/9876543210/...
+   ```
+
+## Key permissions
+
+| Permission | Used to |
+| --- | --- |
+| `universe.place.luau-execution-session` **read** and **write** | Build, edit and test |
+| `universe` **write** | Create new games |
+| `universe.place` **write** | Name new games |
+
+To limit the key to one game that you already have, turn on **Restrict by Experience**, choose that game, and keep only the first permission. Claude then can't create games, and your server's page will list the other two permissions as missing. That is fine.
+
 ## Change something later
+
+Open the [Cloudflare dashboard](https://dash.cloudflare.com), then **Workers & Pages**, then your server.
 
 | To change | Do this |
 | --- | --- |
-| Who can use it | Edit `ALLOWED_GITHUB_USERS` in `wrangler.jsonc`, then `npm run deploy`. People you remove are locked out right away. |
-| Which place it edits | Edit the two IDs in `wrangler.jsonc`, then `npm run deploy`. Check that the API key covers that game and that step 3 is done for that place. |
-| The Roblox API key | `npx wrangler secret put ROBLOX_API_KEY` |
-| Turn it all off | `npx wrangler delete`, then delete the API key in the Creator Dashboard |
+| Your Roblox key | **Settings > Variables and Secrets**, edit `ROBLOX_API_KEY` |
+| Who can use it | The same page, edit `ALLOWED_GITHUB_USERS`. Separate names with commas: `alice,bob`. Everyone on the list can use your Roblox key through the server. People you remove are locked out right away. |
+| A default game | The same page, add `ROBLOX_PLACE_ID` with the [place ID](#work-on-a-game-you-already-have). Claude then uses that game when you don't name one. |
+| Turn it all off | **Settings**, scroll down and delete the server. Then delete the key in the Roblox Creator Dashboard. |
 
 ## If something goes wrong
 
 | Problem | What to try |
 | --- | --- |
-| "Roblox rejected the API key (401)" | The key is mistyped, expired or restricted to certain IP addresses. Make a new one (step 4), then set it again (step 8). |
-| "The API key is not allowed to do this (403)" | The key is missing the Luau execution permission, or your game isn't selected (step 4). |
-| "Roblox could not find that (404)" | Check the two IDs (step 2). They are easy to swap. |
-| "NOT saved" | Do step 3, close the place in Studio, and check that the place is under about 8 MB. |
-| GitHub says the `redirect_uri` is wrong | The callback URL in your GitHub app must be your exact address plus `/callback` (step 7). |
-| "The GitHub account ... may not use this server" | Add the username to `ALLOWED_GITHUB_USERS` and run `npm run deploy`. |
-| Claude can't connect | Check that the address starts with `https://` and ends in `/mcp`. Then remove the connector and add it again. |
-| Anything else | Run `npx wrangler tail`, try again, and read the error it shows. |
+| "Almost ready" | Keep the page open for a minute. If it stays, open your server's address and tap **Continue to GitHub** again. |
+| "The GitHub account ... may not use this server" | `ALLOWED_GITHUB_USERS` must be your exact GitHub username. Correct it in Cloudflare. |
+| "Roblox rejected the API key (401)" | The key is mistyped or has expired. Make a new one and replace it in Cloudflare. |
+| "The API key is not allowed to do this (403)" | The key is missing the permission named in the message, or it is limited to another game. |
+| "NOT saved" | Turn on the save setting for that place, close it in Roblox Studio, and check that it is under about 8 MB. If the message mentions syntax errors, ask Claude to fix them. |
+| Claude can't connect | Remove the connector, open your server's address, and tap **Add to Claude** again. |
+| **Add to Claude** doesn't fill in anything | In Safari, go to `claude.ai/customize/connectors`, tap **Add**, then **Add custom connector**. Enter your server's address with `/mcp` at the end. |
+| GitHub sign-in stopped working | Add `/setup` to your server's address and open it, to make a new GitHub app. |
+| Anything else | In Cloudflare, open your server's **Logs** page, try again, and read the error it shows. |
 
 ## How it stays private
 
-- Nobody can reach the tools without signing in to GitHub with a username on your list. The list is checked on every request. If it is empty, nobody gets in.
+- Nobody can use the tools without signing in to GitHub with a username on your list. The list is checked on every request. If it is empty, nobody gets in.
+- Anyone can open your server's page, but it only accepts a GitHub app that belongs to someone on your list.
 - Only Claude's own address can receive access, so another site can't trick you into connecting it.
-- Secrets live in Cloudflare's encrypted storage. They are never in the code or the logs, and Claude never sees them.
+- Your Roblox key is stored encrypted by Cloudflare. It is never in the code or the logs, and Claude never sees it.
 
 If someone on the list changes their GitHub username, update the list. GitHub lets other people claim old names.
 
 ## For developers
 
+To deploy from a computer, you need [Node.js](https://nodejs.org) 22.19 or newer:
+
+```
+npm install
+npx wrangler login
+npm run deploy
+npx wrangler secret put ROBLOX_API_KEY
+npx wrangler secret put ALLOWED_GITHUB_USERS
+```
+
+Then do step 3 above.
+
+To test your Roblox key without deploying, copy `.dev.vars.example` to `.dev.vars`, fill it in (including `ROBLOX_PLACE_ID`), and run `npm run test:key`. It changes nothing. `npm run test:save` also checks that saving works, by publishing a new version of the place with the same contents.
+
+Optional settings:
+
+- `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` use your own GitHub app instead of the one made during setup. Its callback URL must be your server's address plus `/callback`.
+- `ROBLOX_UNIVERSE_ID` skips looking up the default place's game ID.
+
 | File | What's in it |
 | --- | --- |
 | `src/index.ts` | Entry point: puts the sign-in check in front of `/mcp` |
 | `src/auth.ts` | The consent page and GitHub sign-in |
+| `src/setup.ts` | The guided setup pages |
 | `src/allowlist.ts` | The username check |
-| `src/tools.ts` | The tools and their descriptions |
-| `src/luau.ts` | The Luau code that runs in your place |
+| `src/tools.ts` | The tools, and the instructions Claude reads |
+| `src/luau.ts` | The Luau code that runs in your game |
 | `src/roblox.ts` | Talks to Roblox's API |
 | `src/results.ts` | Turns a finished task into Claude's answer |
-| `scripts/test-roblox-key.ts` | The test from step 5 |
+| `src/games.ts` | Finds the user's games |
+| `src/pages.ts` | The look of the web pages |
 
 `npm test` runs the tests, and `npm run typecheck` checks the types. Neither one contacts Roblox.
 
-Roblox's documentation for the API is [here](https://create.roblox.com/docs/cloud/reference/features/luau-execution).
+If you fork this project, change the address in the deploy button to your own repository. It must be public.

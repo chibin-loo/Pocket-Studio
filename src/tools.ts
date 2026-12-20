@@ -3,12 +3,27 @@
 import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { inspectScript, readScriptScript, withSave, writeScriptScript } from "./luau.ts";
-import { formatSummary, isFailure, summarize, type TaskSummary } from "./results.ts";
-import { checkTaskPath, createTask, getTask, RobloxError, waitForTask, type RobloxConfig } from "./roblox.ts";
+import { listGames, listPublicGames, rememberGame, type Game } from "./games.ts";
+import { inspectScript, playtestScript, readScriptScript, withSave, writeScriptScript } from "./luau.ts";
+import { formatPlaytest, formatSummary, isFailure, summarize, type TaskSummary } from "./results.ts";
+import {
+  checkKey,
+  checkTaskPath,
+  createGame,
+  createTask,
+  findPlace,
+  getTask,
+  isId,
+  placeIdFrom,
+  renamePlace,
+  RobloxError,
+  runOnTestServer,
+  waitForTask,
+  type RobloxConfig,
+} from "./roblox.ts";
 
 const EDITING_ONLY =
-  "Physics and the place's own scripts do NOT run in a task, so this is for building and editing, not playtesting.";
+  "Physics and the place's own scripts do NOT run in a task, so this is for building and editing, not playtesting. (Use the playtest tool for that.)";
 const SAVE_LIMITS =
   "Saving publishes a new live version of the place, and may fail for places over about 8 MB or while someone has the place open in Team Create.";
 const RATE_LIMIT = "Roblox allows about 5 runs per minute, shared by all tools, so combine related work into one call.";
@@ -17,13 +32,31 @@ const instancePath = z
   .string()
   .describe('Path such as game.ServerScriptService.Main. Write names that contain dots as game.Workspace["My.Part"].');
 
-function robloxConfig(): RobloxConfig {
-  return {
-    apiKey: env.ROBLOX_API_KEY,
-    universeId: env.ROBLOX_UNIVERSE_ID,
-    placeId: env.ROBLOX_PLACE_ID,
-  };
+const placeId = z
+  .string()
+  .optional()
+  .describe("The place to work on: an ID from list_games or create_game, or a link to the game. Leave it out to use the owner's default place, if there is one.");
+
+/** Roblox's own starter templates. */
+const TEMPLATES = { baseplate: 95206881, flat_terrain: 95206192 };
+
+/** Works out which place a tool call is about. */
+async function choosePlace(requested: string | undefined): Promise<RobloxConfig> {
+  const apiKey = env.ROBLOX_API_KEY;
+  if (requested) return findPlace(apiKey, placeIdFrom(requested));
+  const defaultPlace = env.ROBLOX_PLACE_ID;
+  if (!isId(defaultPlace)) {
+    throw new RobloxError(
+      "No default place is set. Use list_games to find one, create_game to make one, or ask the user for a link to the game.",
+    );
+  }
+  if (isId(env.ROBLOX_UNIVERSE_ID)) return { apiKey, universeId: env.ROBLOX_UNIVERSE_ID, placeId: defaultPlace };
+  return findPlace(apiKey, defaultPlace);
 }
+
+const permissionsPage = (place: RobloxConfig) =>
+  `https://create.roblox.com/dashboard/creations/experiences/${place.universeId}/places/${place.placeId}/permissions`;
+const playPage = (place: RobloxConfig) => `https://www.roblox.com/games/${place.placeId}`;
 
 const reply = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], isError });
 
@@ -39,11 +72,17 @@ async function answer(work: () => Promise<ReturnType<typeof reply>>) {
   }
 }
 
-/** Runs a script on the latest version of the place and waits for the outcome. */
-async function run(script: string): Promise<TaskSummary> {
-  const config = robloxConfig();
-  const task = await waitForTask(config, await createTask(config, script));
-  return summarize(config, task);
+/** Runs a script on the latest version of a place and waits for the outcome. */
+async function run(requestedPlace: string | undefined, script: string): Promise<TaskSummary> {
+  const place = await choosePlace(requestedPlace);
+  const task = await waitForTask(place.apiKey, await createTask(place, script));
+  const summary = await summarize(place.apiKey, task);
+  if (summary.save) {
+    summary.save.message += summary.save.saved
+      ? ` Play link: ${playPage(place)}`
+      : ` Permissions page: ${permissionsPage(place)}`;
+  }
+  return summary;
 }
 
 /** Creates the MCP server. This is called for every request, so nothing is kept between calls. */
@@ -51,7 +90,17 @@ export function createServer(): McpServer {
   const server = new McpServer(
     { name: "pocket-studio", version: "1.0.0" },
     {
-      instructions: `Build and edit one Roblox place. ${EDITING_ONLY} Every run starts from the latest saved version of the place, so unsaved changes are lost when the run ends. ${RATE_LIMIT}`,
+      instructions: `Build, edit and test the user's Roblox games. The user may only have a phone, so do everything with these tools and don't tell them to open Roblox Studio.
+
+To make a game:
+1. Pick the place. Use list_games for an existing game or create_game for a new one, then pass its place_id to every tool. Without place_id, tools use the owner's default place, so make sure that is the one they mean.
+2. Build with a few large run_luau calls with save=true: first the map, then the scripts. Every run starts from the latest saved version, so unsaved changes are lost. Create scripts with Instance.new and set their Source. Put server code in ServerScriptService, shared modules and RemoteEvents in ReplicatedStorage, client code in StarterPlayer.StarterPlayerScripts, and screens in StarterGui. Anchor the map, include a SpawnLocation, and make controls and screens work by touch.
+3. Use playtest to check that the server scripts run without errors, and fix what it finds.
+4. Give the user the play link. It opens the Roblox app. Only a real player can check movement, client scripts and screens, so ask them what they see.
+
+Keep it easy for the user: choose sensible defaults instead of asking many questions, and describe results in plain words without code. Only send them to a website when a tool result gives you the link. If the Roblox key is refused or a permission is missing, use check_setup.
+
+${RATE_LIMIT}`,
     },
   );
 
@@ -61,16 +110,17 @@ export function createServer(): McpServer {
       title: "Run Luau",
       description: `Run a Luau script against the latest version of the Roblox place and get its return values, errors and logs. Use it to create, change or delete instances, including creating new scripts with Instance.new. ${EDITING_ONLY}
 
-With save=false (the default), all changes to the place are thrown away when the script ends. With save=true, AssetService:SavePlaceAsync() is called after the script, but only if the script finishes without an error. ${SAVE_LIMITS} Check the "save" field of the result to see whether it worked.
+With save=false (the default), all changes to the place are thrown away when the script ends. With save=true, AssetService:SavePlaceAsync() is called after the script, but only if the script finishes without an error and the game scripts it added or changed have no syntax errors. ${SAVE_LIMITS} Check the "save" field of the result to see whether it worked.
 
 The script runs with server permissions for up to 5 minutes. Instances can't be returned, so return names, numbers or tables. DataStore calls change real player data even with save=false, so only use them if the user asked for that. ${RATE_LIMIT} If the state is still QUEUED or PROCESSING, call get_task instead of running the script again.`,
       inputSchema: z.object({
         script: z.string().min(1).describe("The Luau code to run. Use return to send values back."),
         save: z.boolean().default(false).describe("Save the place as a new live version after the script succeeds."),
+        place_id: placeId,
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    ({ script, save }) => answer(async () => replyWith(await run(save ? withSave(script) : script))),
+    ({ script, save, place_id }) => answer(async () => replyWith(await run(place_id, save ? withSave(script) : script))),
   );
 
   server.registerTool(
@@ -85,8 +135,8 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     },
     ({ task_path }) =>
       answer(async () => {
-        const config = robloxConfig();
-        return replyWith(await summarize(config, await getTask(config, checkTaskPath(config, task_path))));
+        const apiKey = env.ROBLOX_API_KEY;
+        return replyWith(await summarize(apiKey, await getTask(apiKey, checkTaskPath(task_path))));
       }),
   );
 
@@ -101,10 +151,11 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
           .default("game.Workspace")
           .describe('Where to start, such as game.ReplicatedStorage or game.Workspace["My.Part"]. Use "game" for everything.'),
         depth: z.number().int().min(0).max(10).default(2).describe("How many levels of children to include."),
+        place_id: placeId,
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ path, depth }) => answer(async () => replyWith(await run(inspectScript(path, depth)))),
+    ({ path, depth, place_id }) => answer(async () => replyWith(await run(place_id, inspectScript(path, depth)))),
   );
 
   server.registerTool(
@@ -112,12 +163,12 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     {
       title: "Read script",
       description: `Read the source code of a Script, LocalScript or ModuleScript. Read-only: it never changes or saves the place. ${EDITING_ONLY} (When you do edit, note that saves may fail for places over about 8 MB.) ${RATE_LIMIT}`,
-      inputSchema: z.object({ instance_path: instancePath }),
+      inputSchema: z.object({ instance_path: instancePath, place_id: placeId }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ instance_path }) =>
+    ({ instance_path, place_id }) =>
       answer(async () => {
-        const summary = await run(readScriptScript(instance_path));
+        const summary = await run(place_id, readScriptScript(instance_path));
         const script = summary.returnValues?.[0] as { path: string; class: string; source: string } | undefined;
         if (!script) return replyWith(summary);
         // Plain text is easier to read than code squeezed into JSON. It is never cut
@@ -130,20 +181,137 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     "write_script",
     {
       title: "Write script",
-      description: `Replace the whole source code of an existing Script, LocalScript or ModuleScript. Read it with read_script first, and send the complete new source, not just the changed part. To create a new script, use run_luau with Instance.new. The code is not run or checked for mistakes: ${EDITING_ONLY}
+      description: `Replace the whole source code of an existing Script, LocalScript or ModuleScript. Read it with read_script first, and send the complete new source, not just the changed part. To create a new script, use run_luau with Instance.new. ${EDITING_ONLY}
 
-With save=true (the default), the place is saved afterwards. ${SAVE_LIMITS} Check the "save" field of the result to see whether it worked. With save=false the change is thrown away when the task ends, which is only useful as a trial run. ${RATE_LIMIT}`,
+With save=true (the default), the code is checked for syntax errors and then the place is saved. ${SAVE_LIMITS} Check the "save" field of the result to see whether it worked. With save=false the change is thrown away when the task ends, which is only useful as a trial run. ${RATE_LIMIT}`,
       inputSchema: z.object({
         instance_path: instancePath,
         source: z.string().describe("The complete new source code."),
         save: z.boolean().default(true).describe("Save the place as a new live version."),
+        place_id: placeId,
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
-    ({ instance_path, source, save }) =>
+    ({ instance_path, source, save, place_id }) =>
       answer(async () => {
         const script = writeScriptScript(instance_path, source);
-        return replyWith(await run(save ? withSave(script) : script));
+        return replyWith(await run(place_id, save ? withSave(script) : script));
+      }),
+  );
+
+  server.registerTool(
+    "playtest",
+    {
+      title: "Playtest",
+      description: `Start a private test server with the latest saved version of the place, let the game run, and report the errors, warnings and output of its server scripts. Use it after saving, to find and fix mistakes. Unlike the other tools, the game's server scripts really run here. No player joins, so LocalScripts, screens, touch controls and anything that waits for a player are not tested: ask the user to try those in the Roblox app. This never changes or saves the place, but game scripts that use DataStores may change real data. It takes one to two minutes and uses a Roblox feature that is still in beta, so it may sometimes fail.`,
+      inputSchema: z.object({
+        seconds: z.number().int().min(1).max(30).default(10).describe("How long to let the game run before collecting results."),
+        check: z
+          .string()
+          .default("")
+          .describe("Optional Luau to run on the server at the end, such as checking that something spawned. Use return to send a value back."),
+        place_id: placeId,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    ({ seconds, check, place_id }) =>
+      answer(async () => {
+        const place = await choosePlace(place_id);
+        const task = await runOnTestServer(place, playtestScript(check, seconds), seconds + 30);
+        if (task.state !== "COMPLETE") {
+          return reply(JSON.stringify({ state: task.state, error: task.error }, null, 1), true);
+        }
+        return reply(formatPlaytest(task.output?.results?.[0]));
+      }),
+  );
+
+  server.registerTool(
+    "create_game",
+    {
+      title: "Create game",
+      description:
+        "Create a new Roblox game owned by the user, and return its place_id for the other tools. Only use it when the user wants a new game. Afterwards, the user must turn on one setting before anything can be saved, so give them the link from the result and wait until they say it is done.",
+      inputSchema: z.object({
+        name: z.string().min(1).max(50).describe("The name of the game."),
+        template: z
+          .enum(["baseplate", "flat_terrain"])
+          .default("baseplate")
+          .describe("What the game starts with: a flat baseplate, or flat grass terrain."),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    ({ name, template }) =>
+      answer(async () => {
+        const place = await createGame(env.ROBLOX_API_KEY, TEMPLATES[template]);
+        // The game exists now, so problems from here on are only notes. An error
+        // would make it look as if the game still had to be created.
+        const notes: string[] = [];
+        await renamePlace(place, name).catch((error: Error) => {
+          notes.push(`The game was created but could not be named: ${error.message}`);
+        });
+        await rememberGame(env.OAUTH_KV, { name, placeId: place.placeId }).catch(() => {
+          notes.push("The game could not be added to list_games, so ask the user to keep the place_id.");
+        });
+        const result = {
+          name,
+          place_id: place.placeId,
+          nextStep: `Ask the user to open this page and turn on "Allow place to be updated using Save Place API": ${permissionsPage(place)}`,
+          playLink: playPage(place),
+          notes,
+        };
+        return reply(JSON.stringify(result, null, 1));
+      }),
+  );
+
+  server.registerTool(
+    "list_games",
+    {
+      title: "List games",
+      description:
+        "List the user's games with their place_id: the default place if there is one, the games made with create_game, and their public games. Use it when the user mentions a game from an earlier chat. A game made less than a minute ago may be missing. Private games that were made elsewhere aren't listed, so ask the user for a link to those.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    () =>
+      answer(async () => {
+        const defaultPlace = env.ROBLOX_PLACE_ID;
+        const createdGames = await listGames(env.OAUTH_KV);
+        // This part is a bonus, so the list still works if Roblox doesn't answer.
+        let otherPublicGames: Game[] | string;
+        try {
+          const { userId } = await checkKey(env.ROBLOX_API_KEY);
+          const known = new Set(createdGames.map((game) => game.placeId));
+          otherPublicGames = userId ? (await listPublicGames(userId)).filter((game) => !known.has(game.placeId)) : [];
+        } catch {
+          otherPublicGames = "Roblox could not list these right now.";
+        }
+        const result = { defaultPlaceId: isId(defaultPlace) ? defaultPlace : null, createdGames, otherPublicGames };
+        return reply(JSON.stringify(result, null, 1));
+      }),
+  );
+
+  server.registerTool(
+    "check_setup",
+    {
+      title: "Check setup",
+      description:
+        "Check that the Roblox key works and has every permission, and say how to fix it if not. Use it when the key is refused, or when the user asks whether everything is set up. It doesn't touch any game, and can't tell whether a game allows saving.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    () =>
+      answer(async () => {
+        const { problems } = await checkKey(env.ROBLOX_API_KEY);
+        if (problems.length === 0) return reply("The Roblox key works and has every permission.");
+        const result = {
+          problems,
+          howToFix: [
+            "For a missing permission, the user opens https://create.roblox.com/dashboard/credentials, edits the key, adds the permission and saves. A key that is limited to one game can't create new games, which may be on purpose.",
+            "For a key that is expired or not accepted, the user makes a new one there. Then they open https://dash.cloudflare.com, choose Workers & Pages, this server, Settings, Variables and Secrets, and replace ROBLOX_API_KEY.",
+            "The user must never paste the key into this chat.",
+          ],
+        };
+        return reply(JSON.stringify(result, null, 1));
       }),
   );
 

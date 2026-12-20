@@ -14,7 +14,7 @@ const handleMcp = createMcpHandler(createServer);
 const mcpEndpoint = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext): Promise<Response> {
     // Check the list on every request, so removing someone from
-    // ALLOWED_GITHUB_USERS locks them out as soon as you deploy.
+    // ALLOWED_GITHUB_USERS locks them out right away.
     const user = ctx.props as UserProps | undefined;
     if (!isAllowedUser(env.ALLOWED_GITHUB_USERS, user?.login)) {
       return new Response("This GitHub account is not allowed to use this server.", { status: 403 });

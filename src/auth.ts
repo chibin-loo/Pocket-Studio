@@ -16,6 +16,8 @@ import {
   type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
 import { isAllowedUser } from "./allowlist.ts";
+import { escapeHtml, html, htmlPage, page } from "./pages.ts";
+import { finishGitHubSetup, getGitHubApp, showGitHubSetup, showNextStep, type GitHubApp } from "./setup.ts";
 
 /**
  * The only addresses that access can be sent to, so that another site can't trick
@@ -45,9 +47,9 @@ export const signInPages = {
       if (route === "GET /authorize") return await showConsentPage(request, env);
       if (route === "POST /authorize") return await handleConsent(request, env);
       if (route === "GET /callback") return await handleGitHubCallback(request, env);
-      if (route === "GET /") {
-        return page("Pocket Studio is running", "Add this address, ending in /mcp, as a custom connector in Claude.");
-      }
+      if (route === "GET /setup") return showGitHubSetup(request, env);
+      if (route === "GET /setup/done") return await finishGitHubSetup(request, env);
+      if (route === "GET /") return await showNextStep(request, env);
       return page("Not found", "There is nothing at this address.", 404);
     } catch (error) {
       if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
@@ -61,8 +63,19 @@ export const signInPages = {
 };
 
 async function showConsentPage(request: Request, env: Cloudflare.Env): Promise<Response> {
-  if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
-    return page("Setup is not finished", "Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, as described in the README.", 500);
+  if (!(await getGitHubApp(env))) {
+    // A new GitHub app can take up to a minute to show up everywhere, so this page
+    // keeps reloading itself and then carries on.
+    const { origin } = new URL(request.url);
+    return htmlPage(
+      html(
+        "Almost ready",
+        `<meta http-equiv="refresh" content="5">
+<p>Just finished setting up sign-in? Keep this page open. It continues by itself within about a minute.</p>
+<p>Otherwise, <a href="${escapeHtml(origin)}">set up sign-in first</a>.</p>`,
+      ),
+      503,
+    );
   }
   const oauth = env.OAUTH_PROVIDER;
   const authRequest = await oauth.parseAuthRequest(request);
@@ -77,6 +90,7 @@ async function showConsentPage(request: Request, env: Cloudflare.Env): Promise<R
 
 async function handleConsent(request: Request, env: Cloudflare.Env): Promise<Response> {
   const oauth = env.OAUTH_PROVIDER;
+  const app = await requireGitHubApp(env);
   const form = await request.formData();
   const handle = String(form.get("handle"));
   if (form.get("decision") !== "approve") {
@@ -94,7 +108,7 @@ async function handleConsent(request: Request, env: Cloudflare.Env): Promise<Res
 
   const github = new URL("https://github.com/login/oauth/authorize");
   github.search = new URLSearchParams({
-    client_id: env.GITHUB_CLIENT_ID,
+    client_id: app.clientId,
     redirect_uri: callbackUrl(request),
     state,
     code_challenge: await sha256Base64Url(verifier),
@@ -120,7 +134,7 @@ async function handleGitHubCallback(request: Request, env: Cloudflare.Env): Prom
   if (!isAllowedUser(env.ALLOWED_GITHUB_USERS, user.login)) {
     return page(
       "Not allowed",
-      `The GitHub account "${user.login}" may not use this server. If this is your server, add the username to ALLOWED_GITHUB_USERS and deploy again.`,
+      `The GitHub account "${user.login}" may not use this server. If this is your server, add the username to ALLOWED_GITHUB_USERS in the Cloudflare dashboard.`,
       403,
       headers,
     );
@@ -138,14 +152,21 @@ async function handleGitHubCallback(request: Request, env: Cloudflare.Env): Prom
   return new Response(null, { status: 302, headers });
 }
 
+async function requireGitHubApp(env: Cloudflare.Env): Promise<GitHubApp> {
+  const app = await getGitHubApp(env);
+  if (!app) throw new Error("The GitHub sign-in app is missing. Open /setup.");
+  return app;
+}
+
 /** Exchanges GitHub's one-time code for the user's identity. The GitHub token is not kept. */
 async function getGitHubUser(request: Request, env: Cloudflare.Env, code: string, verifier: string) {
+  const app = await requireGitHubApp(env);
   const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { accept: "application/json" },
     body: new URLSearchParams({
-      client_id: env.GITHUB_CLIENT_ID,
-      client_secret: env.GITHUB_CLIENT_SECRET,
+      client_id: app.clientId,
+      client_secret: app.clientSecret,
       code,
       redirect_uri: callbackUrl(request),
       code_verifier: verifier,
@@ -153,7 +174,7 @@ async function getGitHubUser(request: Request, env: Cloudflare.Env, code: string
   });
   const token = (await tokenResponse.json()) as { access_token?: string; error?: string };
   if (!token.access_token) {
-    throw new Error(`GitHub did not accept the sign-in (${token.error ?? tokenResponse.status}). Check GITHUB_CLIENT_SECRET.`);
+    throw new Error(`GitHub did not accept the sign-in (${token.error ?? tokenResponse.status}). Open /setup to make a new GitHub sign-in app.`);
   }
 
   const userResponse = await fetch("https://api.github.com/user", {
@@ -174,37 +195,10 @@ async function sha256Base64Url(text: string): Promise<string> {
   return btoa(String.fromCharCode(...hash)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
-// ---- Pages ----
-
-/** Makes text safe to put in a page. Names sent by other apps must always go through this. */
-const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-
-function html(title: string, body: string): string {
-  return `<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font: 1rem/1.5 system-ui, sans-serif; max-width: 30rem; margin: 15vh auto; padding: 0 1.25rem; }
-  h1 { font-size: 1.4rem; }
-  button { font: inherit; padding: .6rem 1.4rem; margin-right: .5rem; cursor: pointer; }
-</style>
-<h1>${escapeHtml(title)}</h1>
-${body}
-</html>`;
-}
-
-function page(title: string, text: string, status = 200, headers = new Headers()): Response {
-  headers.set("Content-Type", "text/html; charset=utf-8");
-  return new Response(html(title, `<p>${escapeHtml(text)}</p>`), { status, headers });
-}
-
 function consentPage(details: ConsentDescription, handle: string): string {
   return html(
-    `Let ${details.clientName} edit your Roblox place?`,
-    `<p>It will be able to run scripts in your place and save changes to it.</p>
+    `Let ${details.clientName} edit your Roblox games?`,
+    `<p>It will be able to run scripts in your games, save changes to them and create new games.</p>
 <p>Access will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>. Only continue if you just started connecting this from Claude.</p>
 <form method="post">
   <input type="hidden" name="handle" value="${escapeHtml(handle)}">
