@@ -40,12 +40,18 @@ const placeId = z
 /** Roblox's own starter templates. */
 const TEMPLATES = { baseplate: 95206881, flat_terrain: 95206192 };
 
+/** The place from the settings, which may be an ID or a link. */
+function getDefaultPlace(): string | null {
+  const id = placeIdFrom(env.ROBLOX_PLACE_ID ?? "");
+  return isId(id) ? id : null;
+}
+
 /** Works out which place a tool call is about. */
 async function choosePlace(requested: string | undefined): Promise<RobloxConfig> {
   const apiKey = env.ROBLOX_API_KEY;
   if (requested) return findPlace(apiKey, placeIdFrom(requested));
-  const defaultPlace = env.ROBLOX_PLACE_ID;
-  if (!isId(defaultPlace)) {
+  const defaultPlace = getDefaultPlace();
+  if (!defaultPlace) {
     throw new RobloxError(
       "No default place is set. Use list_games to find one, create_game to make one, or ask the user for a link to the game.",
     );
@@ -54,13 +60,24 @@ async function choosePlace(requested: string | undefined): Promise<RobloxConfig>
   return findPlace(apiKey, defaultPlace);
 }
 
-const permissionsPage = (place: RobloxConfig) =>
+type PlaceIds = Pick<RobloxConfig, "universeId" | "placeId">;
+const permissionsPage = (place: PlaceIds) =>
   `https://create.roblox.com/dashboard/creations/experiences/${place.universeId}/places/${place.placeId}/permissions`;
-const playPage = (place: RobloxConfig) => `https://www.roblox.com/games/${place.placeId}`;
+const playPage = (place: PlaceIds) => `https://www.roblox.com/games/${place.placeId}`;
 
 const reply = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], isError });
 
-const replyWith = (summary: TaskSummary) => reply(formatSummary(summary), isFailure(summary));
+/** Answers with the outcome of a task. If it saved the place, adds the link the user needs next. */
+function replyWith(summary: TaskSummary) {
+  const [, universeId, placeId] = /^universes\/(\d+)\/places\/(\d+)\//.exec(summary.taskPath) ?? [];
+  if (summary.save && universeId && placeId) {
+    const place = { universeId, placeId };
+    summary.save.message += summary.save.saved
+      ? ` Play link: ${playPage(place)}`
+      : ` Permissions page: ${permissionsPage(place)}`;
+  }
+  return reply(formatSummary(summary), isFailure(summary));
+}
 
 /** Runs a tool and turns any error into a message Claude can read and act on. */
 async function answer(work: () => Promise<ReturnType<typeof reply>>) {
@@ -76,13 +93,7 @@ async function answer(work: () => Promise<ReturnType<typeof reply>>) {
 async function run(requestedPlace: string | undefined, script: string): Promise<TaskSummary> {
   const place = await choosePlace(requestedPlace);
   const task = await waitForTask(place.apiKey, await createTask(place, script));
-  const summary = await summarize(place.apiKey, task);
-  if (summary.save) {
-    summary.save.message += summary.save.saved
-      ? ` Play link: ${playPage(place)}`
-      : ` Permissions page: ${permissionsPage(place)}`;
-  }
-  return summary;
+  return summarize(place.apiKey, task);
 }
 
 /** Creates the MCP server. This is called for every request, so nothing is kept between calls. */
@@ -127,7 +138,7 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     "get_task",
     {
       title: "Get task",
-      description: `Get the state, return values, errors and logs of a script that was started earlier. Use it when another tool says a task is still running. This does not run anything and does not count towards the limit of 5 runs per minute. Roblox keeps results for 24 hours. ${EDITING_ONLY} If the task included a save, the "save" field says whether it worked: saves may fail for places over about 8 MB.`,
+      description: `Get the state, return values, errors and logs of a script that was started earlier. Use it when another tool says a task is still running. It waits up to a minute for the task to finish. This does not run anything and does not count towards the limit of 5 runs per minute. Roblox keeps results for 24 hours. ${EDITING_ONLY} If the task included a save, the "save" field says whether it worked: saves may fail for places over about 8 MB.`,
       inputSchema: z.object({
         task_path: z.string().describe('The taskPath from an earlier result. It starts with "universes/".'),
       }),
@@ -136,7 +147,8 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     ({ task_path }) =>
       answer(async () => {
         const apiKey = env.ROBLOX_API_KEY;
-        return replyWith(await summarize(apiKey, await getTask(apiKey, checkTaskPath(task_path))));
+        const task = await waitForTask(apiKey, await getTask(apiKey, checkTaskPath(task_path)));
+        return replyWith(await summarize(apiKey, task));
       }),
   );
 
@@ -274,7 +286,6 @@ With save=true (the default), the code is checked for syntax errors and then the
     },
     () =>
       answer(async () => {
-        const defaultPlace = env.ROBLOX_PLACE_ID;
         const createdGames = await listGames(env.OAUTH_KV);
         // This part is a bonus, so the list still works if Roblox doesn't answer.
         let otherPublicGames: Game[] | string;
@@ -285,7 +296,7 @@ With save=true (the default), the code is checked for syntax errors and then the
         } catch {
           otherPublicGames = "Roblox could not list these right now.";
         }
-        const result = { defaultPlaceId: isId(defaultPlace) ? defaultPlace : null, createdGames, otherPublicGames };
+        const result = { defaultPlaceId: getDefaultPlace(), createdGames, otherPublicGames };
         return reply(JSON.stringify(result, null, 1));
       }),
   );
@@ -307,7 +318,8 @@ With save=true (the default), the code is checked for syntax errors and then the
           problems,
           howToFix: [
             "For a missing permission, the user opens https://create.roblox.com/dashboard/credentials, edits the key, adds the permission and saves. A key that is limited to one game can't create new games, which may be on purpose.",
-            "For a key that is expired or not accepted, the user makes a new one there. Then they open https://dash.cloudflare.com, choose Workers & Pages, this server, Settings, Variables and Secrets, and replace ROBLOX_API_KEY.",
+            "For a key that is expired or turned off, the user opens the same page, edits the key, turns it off and on again or removes the expiration date, and saves. The key itself stays the same, so nothing else has to change.",
+            "For a key that is not accepted, the user makes a new one there. Then they open https://dash.cloudflare.com, choose Workers & Pages, this server, Settings, Variables and Secrets, and replace ROBLOX_API_KEY.",
             "The user must never paste the key into this chat.",
           ],
         };

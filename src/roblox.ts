@@ -62,7 +62,9 @@ const PERMISSIONS = [
 
 /** Asks Roblox about the key, without using it on any game. An empty list of problems is good. */
 export async function checkKey(apiKey: string | undefined): Promise<{ userId?: string; problems: string[] }> {
-  if (!apiKey?.trim()) return { problems: ["No Roblox key is set."] };
+  // A space or new line is easily copied along with the key.
+  apiKey = apiKey?.trim();
+  if (!apiKey) return { problems: ["No Roblox key is set."] };
   // Docs: https://create.roblox.com/docs/cloud/auth/api-keys#introspect-api-keys
   let response: Response;
   try {
@@ -92,7 +94,7 @@ export async function checkKey(apiKey: string | undefined): Promise<{ userId?: s
   };
   const problems: string[] = [];
   if (key.enabled === false) problems.push("The key is turned off.");
-  if (key.expired) problems.push("The key has expired.");
+  if (key.expired) problems.push("The key has expired. Roblox also does this to keys that weren't used for 60 days.");
   for (const { scope, operation, use } of PERMISSIONS) {
     const granted = key.scopes?.some((item) => item.name === scope && item.operations?.includes(operation));
     if (!granted) problems.push(`The ${scope} permission is missing "${operation}". It is needed to ${use}.`);
@@ -104,7 +106,7 @@ export async function checkKey(apiKey: string | undefined): Promise<{ userId?: s
 
 /** Gets the place ID out of a link to a game, or returns the text as it is. */
 export function placeIdFrom(text: string): string {
-  const link = /^https:\/\/(?:www\.|create\.)?roblox\.com\/(?:\S*\/)?(?:games|places)\/(\d+)/.exec(text.trim());
+  const link = /^(?:https?:\/\/)?(?:www\.|web\.|create\.)?roblox\.com\/(?:\S*\/)?(?:games|places)\/(\d+)/.exec(text.trim());
   return link?.[1] ?? text.trim();
 }
 
@@ -113,6 +115,11 @@ export const isId = (value: string | undefined): value is string => /^[1-9]\d*$/
 
 /** Finds the game ("universe") that a place belongs to. */
 export async function findPlace(apiKey: string, placeId: string): Promise<RobloxConfig> {
+  if (/roblox\.com\/share|ro\.blox\.com/.test(placeId)) {
+    throw new RobloxError(
+      "That is a share link from the Roblox app, which doesn't contain the place ID. Try list_games first. If the game isn't there, ask the user to open https://create.roblox.com/dashboard/creations in their browser, choose the game, then Places, then the place, and paste the address of that page.",
+    );
+  }
   if (!isId(placeId)) {
     throw new RobloxError(`"${placeId}" is not a place ID. It should be a number, or a link such as https://www.roblox.com/games/123.`);
   }
@@ -183,10 +190,19 @@ export async function waitForTask(apiKey: string, task: Task, maxWaitMs = MAX_WA
 
 /** Everything the script printed, plus engine warnings and errors. */
 export async function getLogs(apiKey: string, taskPath: string): Promise<LogMessage[]> {
-  const page = await request<{
-    luauExecutionSessionTaskLogs?: { structuredMessages?: LogMessage[] }[];
-  }>(apiKey, "GET", `/cloud/v2/${taskPath}/logs?view=STRUCTURED`);
-  return (page.luauExecutionSessionTaskLogs ?? []).flatMap((chunk) => chunk.structuredMessages ?? []);
+  let messages: LogMessage[] = [];
+  let pageToken = "";
+  // Errors about saving come last, so read every page. The limit is only a safety net.
+  for (let count = 0; count < 5; count++) {
+    const page = await request<{
+      luauExecutionSessionTaskLogs?: { structuredMessages?: LogMessage[] }[];
+      nextPageToken?: string;
+    }>(apiKey, "GET", `/cloud/v2/${taskPath}/logs?view=STRUCTURED${pageToken && `&pageToken=${encodeURIComponent(pageToken)}`}`);
+    messages = messages.concat(...(page.luauExecutionSessionTaskLogs ?? []).map((chunk) => chunk.structuredMessages ?? []));
+    pageToken = page.nextPageToken ?? "";
+    if (!pageToken) break;
+  }
+  return messages;
 }
 
 // ---- Creating games ----

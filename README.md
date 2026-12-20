@@ -78,7 +78,7 @@ When Claude has saved the game, tap the play link to try it in the Roblox app. T
 
 Claude asks before it uses a tool. Be careful with "always allow" for `run_luau` and `write_script`, because those two can change your games.
 
-New games are private at first. To let others play, change that in the [Creator Dashboard](https://create.roblox.com/dashboard/creations).
+New games are private at first. To let others play, change that in the [Creator Dashboard](https://create.roblox.com/dashboard/creations). Roblox asks for an age check before you can share a game with trusted friends and players over 16. Reaching younger players takes more, such as a verified account, a paid subscription or a fee, and a review. See [Roblox's publishing requirements](https://create.roblox.com/docs/production/publishing/kids-and-select).
 
 To continue another day, just say "continue my game Lava Run". Claude can find the games it made and your public games. For a private game that was made elsewhere, paste its link into the chat, and [turn on saving](#work-on-a-game-you-already-have) first.
 
@@ -150,7 +150,9 @@ Open the [Cloudflare dashboard](https://dash.cloudflare.com), then **Workers & P
 | --- | --- |
 | "Almost ready" | Keep the page open for a minute. If it stays, open your server's address and tap **Continue to GitHub** again. |
 | "The GitHub account ... may not use this server" | `ALLOWED_GITHUB_USERS` must be your exact GitHub username. Correct it in Cloudflare. |
-| "Roblox rejected the API key (401)" | The key is mistyped or has expired. Make a new one and replace it in Cloudflare. |
+| It worked before, but not after a long break | Roblox turns off keys that weren't used for 60 days. Open your [keys](https://create.roblox.com/dashboard/credentials), edit the key, turn it off and on again, and save. |
+| "Roblox rejected the API key (401)" | The key has expired or is mistyped. Try the step above first. If that doesn't help, make a new key and replace it in Cloudflare. |
+| "That is a share link" | Links from the Roblox app's Share button don't say which game they are for. Paste [this address](#work-on-a-game-you-already-have) instead. |
 | "The API key is not allowed to do this (403)" | The key is missing the permission named in the message, or it is limited to another game. |
 | "NOT saved" | Turn on the save setting for that place, close it in Roblox Studio, and check that it is under about 8 MB. If the message mentions syntax errors, ask Claude to fix them. |
 | Claude can't connect | Remove the connector, open your server's address, and tap **Add to Claude** again. |

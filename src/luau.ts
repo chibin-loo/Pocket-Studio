@@ -5,7 +5,7 @@ export function luauString(text: string): string {
   const escaped = text.replace(/[\\"\n\r\0]/g, (char) => {
     if (char === "\n") return "\\n";
     if (char === "\r") return "\\r";
-    if (char === "\0") return "\\0";
+    if (char === "\0") return "\\x00"; // "\0" would swallow digits that come after it
     return `\\${char}`;
   });
   return `"${escaped}"`;
@@ -35,6 +35,20 @@ export function parseInstancePath(path: string): string[] {
   return names;
 }
 
+/**
+ * Luau function that shortens text. Results are sent as JSON, which can't hold broken
+ * text, so a character that the cut splits in half (such as an emoji) is left out.
+ */
+const SAFE_TEXT = `local function __safeText(text, limit)
+	text = string.sub(text, 1, limit)
+	local length, brokenAt = utf8.len(text)
+	if not length and brokenAt > #text - 3 then
+		text = string.sub(text, 1, brokenAt - 1)
+		length = utf8.len(text)
+	end
+	return if length then text else "(unreadable text)"
+end`;
+
 /** Name of the table that reports how a save went, next to the script's own results. */
 export const SAVE_REPORT_KEY = "pocketStudioSave";
 
@@ -60,7 +74,7 @@ local function __readSources()
 	local sources = {}
 	for _, name in {
 		"Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage",
-		"StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams",
+		"StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "TextChatService",
 	} do
 		for _, item in game:GetService(name):GetDescendants() do
 			if item:IsA("LuaSourceContainer") then
@@ -119,6 +133,8 @@ end
 task.wait(${Math.trunc(seconds)})
 local __checked = table.pack(pcall(__check, ...))
 
+${SAFE_TEXT}
+
 local __logs = { errors = {}, warnings = {}, output = {} }
 local __kinds = {
 	[Enum.MessageType.MessageError] = __logs.errors,
@@ -129,8 +145,7 @@ local __history = game:GetService("LogService"):GetLogHistory()
 for _, entry in __history do
 	local list = __kinds[entry.messageType]
 	if list and #list < 50 then
-		local text = string.sub(entry.message, 1, 500)
-		table.insert(list, if utf8.len(text) then text else "(unreadable text)")
+		table.insert(list, __safeText(entry.message, 500))
 	end
 end
 
@@ -215,11 +230,10 @@ local PROPERTIES = {
 	{ "ImageButton", { "Image" } },
 }
 
--- Results are sent as JSON, which can't hold broken text or infinite numbers.
-local function safeText(text)
-	return if utf8.len(text) then text else "(unreadable text)"
-end
+${SAFE_TEXT}
+local safeText = __safeText
 
+-- JSON can't hold infinite numbers either.
 local function safeNumber(number)
 	if number ~= number or math.abs(number) == math.huge then
 		return tostring(number)
@@ -242,7 +256,7 @@ local function simplify(value)
 	elseif kind == "Instance" then
 		return safeText(value:GetFullName())
 	end
-	return safeText(string.sub(tostring(value), 1, 200))
+	return safeText(tostring(value), 200)
 end
 
 local function describe(instance)

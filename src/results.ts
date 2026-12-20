@@ -70,7 +70,7 @@ export async function summarize(apiKey: string, task: Task): Promise<TaskSummary
 
   if (!isFinished(task)) {
     summary.note =
-      "Still running. Call get_task with this taskPath in a little while. Do not run the script again, or its edits could be applied twice.";
+      "Still running. Call get_task with this taskPath, which waits up to a minute for it to finish. Do not run the script again, or its edits could be applied twice.";
     return summary;
   }
 
