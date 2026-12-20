@@ -41,7 +41,7 @@ This key works on **all** of your games, including ones that Claude creates late
 
 1. Tap this button:
 
-   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/chibin-loo/pocket-studio)
+   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/chibin-loo/Pocket-Studio)
 2. Sign in to Cloudflare, and connect your GitHub account when it asks. Cloudflare puts your own copy of this project there.
 3. Fill in two boxes, and leave everything else as it is:
 
