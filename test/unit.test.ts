@@ -5,7 +5,7 @@ import { afterEach, test } from "node:test";
 import { isAllowedUser } from "../src/allowlist.ts";
 import { luauString, parseInstancePath, SAVE_REPORT_KEY } from "../src/luau.ts";
 import { formatPlaytest, isFailure, summarize } from "../src/results.ts";
-import { checkKey, checkTaskPath, createTask, findPlace, placeIdFrom, RobloxError } from "../src/roblox.ts";
+import { checkKey, checkTaskPath, createTask, findPlace, getLogs, placeIdFrom, RobloxError } from "../src/roblox.ts";
 
 const config = { apiKey: "secret-key", universeId: "11", placeId: "22" };
 const taskPath = "universes/11/places/22/versions/7/luau-execution-sessions/abc-1/tasks/abc-1";
@@ -34,6 +34,13 @@ test("only listed GitHub users are allowed", () => {
   assert.equal(isAllowedUser("alice,bob", "alice,bob"), false);
 });
 
+test("names pasted in an untidy way still work", () => {
+  for (const list of [" @Alice ", "bob\nalice\n", "bob alice", "https://github.com/Alice"]) {
+    assert.equal(isAllowedUser(list, "alice"), true);
+    assert.equal(isAllowedUser(list, "github"), false);
+  }
+});
+
 test("an empty list allows nobody", () => {
   for (const list of ["", " , ", undefined]) {
     assert.equal(isAllowedUser(list, "alice"), false);
@@ -54,6 +61,7 @@ test("instance paths are split into names", () => {
 
 test("text can't break out of a Luau string", () => {
   assert.equal(luauString('a"b\\c\nd'), '"a\\"b\\\\c\\nd"');
+  assert.equal(luauString("\0" + "1"), '"\\x001"');
 });
 
 test("only real task paths are accepted", () => {
@@ -143,10 +151,28 @@ test("a link to a game works as a place ID", () => {
   const links = [
     "https://www.roblox.com/games/123/Lava-Run",
     " https://www.roblox.com/de/games/123?x=1 ",
+    "www.roblox.com/games/123",
+    "roblox.com/games/123/Lava-Run",
     "https://create.roblox.com/dashboard/creations/experiences/9/places/123/permissions",
   ];
   for (const link of links) assert.equal(placeIdFrom(link), "123");
-  for (const other of ["123", "https://evil.example/games/123", "55/../x"]) assert.equal(placeIdFrom(other), other);
+  for (const other of ["123", "https://evil.example/games/123", "evil.example/roblox.com/games/123", "notroblox.com/games/123", "55/../x"]) assert.equal(placeIdFrom(other), other);
+});
+
+test("a share link from the Roblox app is explained", async () => {
+  const calls = fakeRoblox(() => Response.json({}));
+  await assert.rejects(findPlace("secret-key", "https://www.roblox.com/share?code=a1&type=ExperienceDetails"), /share link/);
+  assert.equal(calls.length, 0);
+});
+
+test("a save error on a later page of logs is noticed", async () => {
+  const page = (message: string, nextPageToken: string) => () =>
+    Response.json({ luauExecutionSessionTaskLogs: [{ structuredMessages: [{ message }] }], nextPageToken });
+  const calls = fakeRoblox(page("noise", "a/b"), page("PublishService AssetUpload failed", ""));
+  const summary = await summarize(config.apiKey, complete({ [SAVE_REPORT_KEY]: { ok: true } }));
+  assert.equal(summary.save?.saved, false);
+  assert.match(calls[1]!.url, /&pageToken=a%2Fb$/);
+  assert.equal((await getLogs(config.apiKey, taskPath)).length, 1);
 });
 
 test("the key check names what is wrong", async () => {
@@ -156,7 +182,8 @@ test("the key check names what is wrong", async () => {
     { name: "universe.place", operations: ["write"] },
   ];
   const calls = fakeRoblox(() => Response.json({ authorizedUserId: 234, enabled: true, expired: false, scopes }));
-  assert.deepEqual(await checkKey("secret-key"), { userId: "234", problems: [] });
+  assert.deepEqual(await checkKey(" secret-key\n"), { userId: "234", problems: [] });
+  assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), { apiKey: "secret-key" });
   assert.equal(calls[0]!.url, "https://apis.roblox.com/api-keys/v1/introspect");
 
   fakeRoblox(() => Response.json({ enabled: true, expired: true, scopes: scopes.slice(0, 1) }));
