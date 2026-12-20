@@ -1,0 +1,257 @@
+// Builds the Luau scripts that run inside the Roblox place.
+
+/** Writes a JavaScript string as a Luau string, so no text can break out into code. */
+export function luauString(text: string): string {
+  const escaped = text.replace(/[\\"\n\r\0]/g, (char) => {
+    if (char === "\n") return "\\n";
+    if (char === "\r") return "\\r";
+    if (char === "\0") return "\\0";
+    return `\\${char}`;
+  });
+  return `"${escaped}"`;
+}
+
+/**
+ * Splits an instance path into names:
+ *   game.Workspace.Map           -> Workspace, Map
+ *   Workspace["Dotted.Name"]     -> Workspace, Dotted.Name
+ *   game:GetService("Lighting")  -> Lighting
+ */
+export function parseInstancePath(path: string): string[] {
+  const text = path.trim();
+  const part = /:GetService\(\s*(["'])(.*?)\1\s*\)|\[\s*(["'])((?:\\.|(?!\3).)*)\3\s*\]|\.?([^.:[\]]+)/gsy;
+  const names: string[] = [];
+  while (part.lastIndex < text.length) {
+    const match = part.exec(text);
+    if (!match) {
+      throw new Error(
+        `Can't read the instance path ${JSON.stringify(path)}. Use game.Workspace.Folder.Part, and write names that contain dots, colons or brackets as game.Workspace["My.Part"].`,
+      );
+    }
+    names.push(match[2] ?? match[4]?.replace(/\\(.)/gs, "$1") ?? match[5]!);
+  }
+  if (names[0] === "game") names.shift();
+  if (names[0] === "workspace") names[0] = "Workspace";
+  return names;
+}
+
+/** Name of the table that reports how a save went, next to the script's own results. */
+export const SAVE_REPORT_KEY = "pocketStudioSave";
+
+/**
+ * Adds a save to the end of a script.
+ *
+ * Code can't simply be added after a script that ends in "return ...", because Luau
+ * doesn't allow anything after a return. So the script goes inside a function, then
+ * the place is saved, then the script's own results are passed on. If the script has
+ * an error, it stops before the save and nothing is kept.
+ *
+ * The script starts on line 1 so that line numbers in error messages stay correct.
+ */
+export function withSave(script: string): string {
+  return `local function __main(...) ${script}
+end
+local __results = table.pack(__main(...))
+local __ok, __err = pcall(function()
+	game:GetService("AssetService"):SavePlaceAsync()
+end)
+return { ${SAVE_REPORT_KEY} = { ok = __ok, error = if __ok then nil else tostring(__err) } }, table.unpack(__results, 1, __results.n)`;
+}
+
+/** Luau that sets "target" to the instance at the given path. */
+function findTarget(path: string, options: { mustBeUnique: boolean }): string {
+  const names = parseInstancePath(path).map(luauString).join(", ");
+  return `
+local target = game
+for _, name in { ${names} } do
+	local nextTarget
+	if target == game then
+		local found, service = pcall(function()
+			return game:GetService(name)
+		end)
+		if found then
+			nextTarget = service
+		end
+	end
+	if not nextTarget then
+		local matches, siblings = 0, {}
+		for _, child in target:GetChildren() do
+			if child.Name == name then
+				matches += 1
+				nextTarget = nextTarget or child
+			elseif #siblings < 30 then
+				table.insert(siblings, child.Name)
+			end
+		end
+		if not nextTarget then
+			error(\`"{name}" was not found in {target:GetFullName()}. It contains: {table.concat(siblings, ", ")}\`, 0)
+		end
+		if matches > 1 and ${options.mustBeUnique} then
+			error(\`{target:GetFullName()} has {matches} children named "{name}", so it is unclear which one you mean. Rename one first, or use run_luau.\`, 0)
+		end
+	end
+	target = nextTarget
+end`;
+}
+
+/** Read-only script that describes the instance tree. */
+export function inspectScript(path: string, depth: number): string {
+  return `${findTarget(path, { mustBeUnique: false })}
+
+local MAX_DEPTH = ${Math.trunc(depth)}
+local MAX_INSTANCES = 400 -- keeps the answer small enough for Claude to read
+
+-- Which properties to report for each class (and the classes based on it).
+local PROPERTIES = {
+	{ "BasePart", { "Position", "Size", "Orientation", "Color", "Material", "Transparency", "Anchored", "CanCollide" } },
+	{ "Part", { "Shape" } },
+	{ "MeshPart", { "MeshId", "TextureID" } },
+	{ "Model", { "PrimaryPart" } },
+	{ "BaseScript", { "Enabled", "RunContext" } },
+	{ "ValueBase", { "Value" } },
+	{ "Light", { "Brightness", "Color", "Enabled" } },
+	{ "Lighting", { "ClockTime", "Brightness", "Ambient", "OutdoorAmbient" } },
+	{ "Attachment", { "Position" } },
+	{ "WeldConstraint", { "Part0", "Part1" } },
+	{ "Decal", { "Texture", "Face", "Transparency" } },
+	{ "Sound", { "SoundId", "Volume", "Looped" } },
+	{ "ProximityPrompt", { "ActionText", "ObjectText" } },
+	{ "Humanoid", { "Health", "MaxHealth", "WalkSpeed" } },
+	{ "GuiObject", { "Position", "Size", "Visible", "BackgroundColor3" } },
+	{ "TextLabel", { "Text", "TextColor3" } },
+	{ "TextButton", { "Text", "TextColor3" } },
+	{ "TextBox", { "Text", "TextColor3" } },
+	{ "ImageLabel", { "Image" } },
+	{ "ImageButton", { "Image" } },
+}
+
+-- Results are sent as JSON, which can't hold broken text or infinite numbers.
+local function safeText(text)
+	return if utf8.len(text) then text else "(unreadable text)"
+end
+
+local function safeNumber(number)
+	if number ~= number or math.abs(number) == math.huge then
+		return tostring(number)
+	end
+	return math.round(number * 1000) / 1000
+end
+
+local function simplify(value)
+	local kind = typeof(value)
+	if kind == "number" then
+		return safeNumber(value)
+	elseif kind == "boolean" then
+		return value
+	elseif kind == "Vector3" then
+		return { safeNumber(value.X), safeNumber(value.Y), safeNumber(value.Z) }
+	elseif kind == "Color3" then
+		return "#" .. value:ToHex()
+	elseif kind == "EnumItem" then
+		return value.Name
+	elseif kind == "Instance" then
+		return safeText(value:GetFullName())
+	end
+	return safeText(string.sub(tostring(value), 1, 200))
+end
+
+local function describe(instance)
+	local node = { name = safeText(instance.Name), class = instance.ClassName }
+
+	local properties = {}
+	for _, entry in PROPERTIES do
+		if instance:IsA(entry[1]) then
+			for _, property in entry[2] do
+				local ok, value = pcall(function()
+					return instance[property]
+				end)
+				if ok and value ~= nil then
+					properties[property] = simplify(value)
+				end
+			end
+		end
+	end
+	if instance:IsA("Model") and not instance:IsA("WorldRoot") then
+		properties.PivotPosition = simplify(instance:GetPivot().Position)
+	end
+	if instance:IsA("LuaSourceContainer") then
+		local ok, source = pcall(function()
+			return (instance :: any).Source
+		end)
+		if ok then
+			properties.Lines = #string.split(source, "\\n")
+		end
+	end
+	if next(properties) then
+		node.properties = properties
+	end
+
+	local attributes = {}
+	for name, value in instance:GetAttributes() do
+		attributes[safeText(name)] = simplify(value)
+	end
+	if next(attributes) then
+		node.attributes = attributes
+	end
+	return node
+end
+
+-- Go level by level, so a limit cuts off the deepest instances first.
+local root = describe(target)
+local queue = { { instance = target, node = root, depth = 0 } }
+local count, position, truncated = 1, 1, false
+while queue[position] do
+	local item = queue[position]
+	position += 1
+	local children = item.instance:GetChildren()
+	if #children > 0 then
+		item.node.childCount = #children
+		if item.depth < MAX_DEPTH then
+			local list = {}
+			for _, child in children do
+				if count >= MAX_INSTANCES then
+					truncated = true
+					break
+				end
+				count += 1
+				local node = describe(child)
+				table.insert(list, node)
+				table.insert(queue, { instance = child, node = node, depth = item.depth + 1 })
+			end
+			if #list > 0 then
+				item.node.children = list
+			end
+		end
+	end
+end
+
+return { path = safeText(target:GetFullName()), instancesShown = count, truncated = truncated, tree = root }`;
+}
+
+const REQUIRE_SCRIPT = `
+if not target:IsA("LuaSourceContainer") then
+	error(\`{target:GetFullName()} is a {target.ClassName}, not a Script, LocalScript or ModuleScript.\`, 0)
+end`;
+
+export function readScriptScript(path: string): string {
+  return `${findTarget(path, { mustBeUnique: true })}
+${REQUIRE_SCRIPT}
+return { path = target:GetFullName(), class = target.ClassName, source = (target :: any).Source }`;
+}
+
+export function writeScriptScript(path: string, source: string): string {
+  return `${findTarget(path, { mustBeUnique: true })}
+${REQUIRE_SCRIPT}
+local newSource = ${luauString(source)}
+local oldLines = #string.split((target :: any).Source, "\\n");
+(target :: any).Source = newSource
+if (target :: any).Source ~= newSource then
+	error("Roblox did not accept the new source.", 0)
+end
+return {
+	path = target:GetFullName(),
+	class = target.ClassName,
+	oldLines = oldLines,
+	newLines = #string.split(newSource, "\\n"),
+}`;
+}

@@ -1,0 +1,12 @@
+# Secrets: never commit these
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+
+# Generated files
+.wrangler/
+node_modules/
+dist/
+*.log

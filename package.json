@@ -1,0 +1,30 @@
+{
+  "name": "pocket-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Edit a Roblox place by chatting with Claude, using a remote MCP server on Cloudflare Workers.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test:key": "node scripts/test-roblox-key.ts",
+    "test:save": "node scripts/test-roblox-key.ts --save",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc && tsc -p tsconfig.node.json",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.37.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261217.1",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "wrangler": "4.176.0"
+  }
+}

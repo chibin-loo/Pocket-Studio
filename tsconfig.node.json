@@ -1,0 +1,6 @@
+// Type settings for the files that run on your computer instead of on Cloudflare.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": ["scripts", "test"]
+}

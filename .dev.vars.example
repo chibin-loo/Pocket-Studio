@@ -1,0 +1,11 @@
+# Copy this file to ".dev.vars" and paste your Roblox API key after the = sign.
+# .dev.vars stays on your computer: git ignores it and it is never deployed.
+#
+# It is used by "npm run test:key". The deployed server gets its secrets from
+# "npx wrangler secret put" instead (see the README).
+
+ROBLOX_API_KEY=
+
+# Only needed if you run the whole server on your own computer ("npm run dev").
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=

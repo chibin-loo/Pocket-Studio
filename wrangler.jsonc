@@ -1,0 +1,34 @@
+// Settings for Cloudflare. This file is safe to share: secrets do NOT go here.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  // Becomes part of your server's address:
+  // https://pocket-studio.<your-cloudflare-subdomain>.workers.dev
+  "name": "pocket-studio",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // ---- FILL THESE IN ----
+  "vars": {
+    // Both numbers are in the address bar when you open your place in the
+    // Creator Dashboard (the README shows where).
+    "ROBLOX_UNIVERSE_ID": "",
+    "ROBLOX_PLACE_ID": "",
+
+    // GitHub usernames that may use this server, separated by commas,
+    // for example "alice" or "alice,bob". While it is empty, nobody can sign in.
+    "ALLOWED_GITHUB_USERS": ""
+  },
+
+  // Storage for sign-in sessions. Leave this as it is: the first deploy creates
+  // the storage for you and adds its "id" here.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }]
+
+  // Secrets are set from the command line, never written in a file you share:
+  //   npx wrangler secret put ROBLOX_API_KEY
+  //   npx wrangler secret put GITHUB_CLIENT_ID
+  //   npx wrangler secret put GITHUB_CLIENT_SECRET
+}
