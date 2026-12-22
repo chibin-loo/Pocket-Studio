@@ -29,7 +29,7 @@ Start in **Safari** (or Chrome on Android), not inside another app. If a link in
 
 ### Step 1: Make a Roblox key
 
-1. Open **[this link](https://create.roblox.com/dashboard/credentials?prefill=1&scope=universe.place.luau-execution-session%3A*%3Aread%2Cwrite&scope=universe%3A*%3Awrite&scope=universe.place%3A*%3Awrite)** and sign in to Roblox. It opens the form for a new key with the right permissions chosen.
+1. Open **[this link](https://create.roblox.com/dashboard/credentials?prefill=1&scope=universe.place.luau-execution-session%3A*%3Aread%2Cwrite&scope=universe%3A*%3Awrite&scope=universe.place%3A*%3Awrite&scope=asset%3AU%3Awrite)** and sign in to Roblox. It opens the form for a new key with the right permissions chosen.
 2. Enter a name, such as `pocket-studio`.
 3. Tap **Save & Generate key**, then copy the key.
 
@@ -88,6 +88,7 @@ When Claude has saved the game, tap the play link to try it in the Roblox app. T
 - "The jumps on stage 3 are too far."
 - "Add a shop where players spend coins on speed."
 - "The button is hidden behind my thumb. Move it up."
+- "Draw a green slime as pixel art and add it as an enemy on stage 2."
 
 Claude asks before it uses a tool. Be careful with "always allow" for `run_luau` and `write_scripts`, because those two can change your games.
 
@@ -115,6 +116,7 @@ You can also open the game in Roblox Studio on a computer to look around. Close 
 | `write_scripts` | Changes the code of one or more scripts and saves once | Yes |
 | `read_scripts` | Reads many scripts, or all of the game's code, at once | No |
 | `inspect_place` | Lists what is in the game | No |
+| `create_sprites` | Draws pixel art and uploads it to your Roblox account | No |
 | `playtest` | Runs the game on a private test server and reports errors | No |
 | `get_task` | Checks on a build that takes longer | No |
 | `check_setup` | Checks your Roblox key and says how to fix it | No |
@@ -153,8 +155,9 @@ If your scripts use DataStores, which hold real player data, then `run_luau` and
 | `universe.place.luau-execution-session` **read** and **write** | Build, edit and test |
 | `universe` **write** | Create new games |
 | `universe.place` **write** | Name new games |
+| `asset` **write** | Upload sprites that Claude draws |
 
-To limit the key to one game that you already have, turn on **Restrict by Experience**, choose that game, and keep only the first permission. Claude then can't create games, and your server's page will list the other two permissions as missing. That is fine.
+To limit the key to one game that you already have, turn on **Restrict by Experience**, choose that game, and keep only the first permission. Claude then can't create games or sprites, and your server's page will list the other permissions as missing. That is fine.
 
 ## Change something later
 
@@ -177,6 +180,8 @@ Open the [Cloudflare dashboard](https://dash.cloudflare.com), then **Workers & P
 | "The GitHub account ... may not use this server" | `ALLOWED_GITHUB_USERS` must be your exact GitHub username. Correct it in Cloudflare. |
 | It worked before, but not after a long break | Roblox turns off keys that weren't used for 60 days. Open your [keys](https://create.roblox.com/dashboard/credentials), edit the key, turn it off and on again, and save. |
 | "Roblox rejected the API key (401)" | The key has expired or is mistyped. Try the step above first. If that doesn't help, make a new key and replace it in Cloudflare. |
+| A sprite is invisible in the game | Roblox reviews every picture first. Wait a few minutes, then join the game again. |
+| Claude can't upload sprites | Your key may be from before this was added. Open your [keys](https://create.roblox.com/dashboard/credentials), edit the key, add **asset** with **write**, and save. The key itself stays the same. |
 | "That is a share link" | Links from the Roblox app's Share button don't say which game they are for. Paste [this address](#work-on-a-game-you-already-have) instead. |
 | "The API key is not allowed to do this (403)" | The key is missing the permission named in the message, or it is limited to another game. |
 | "NOT saved" | Turn on the save setting for that place, close it in Roblox Studio, and check that it is under about 8 MB. If the message mentions syntax errors, ask Claude to fix them. |
@@ -224,6 +229,7 @@ Optional settings:
 | `src/tools.ts` | The tools, and the instructions Claude reads |
 | `src/luau.ts` | The Luau code that runs in your game |
 | `src/roblox.ts` | Talks to Roblox's API |
+| `src/sprites.ts` | Turns pixel art into PNG pictures |
 | `src/results.ts` | Turns a finished task into Claude's answer |
 | `src/games.ts` | Finds the user's games |
 | `src/pages.ts` | The look of the web pages |

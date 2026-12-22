@@ -5,7 +5,9 @@ import { afterEach, test } from "node:test";
 import { isAllowedUser } from "../src/allowlist.ts";
 import { luauString, parseInstancePath, SAVE_REPORT_KEY } from "../src/luau.ts";
 import { formatPlaytest, isFailure, summarize } from "../src/results.ts";
-import { checkKey, checkTaskPath, createTask, findPlace, getLogs, placeIdFrom, RobloxError } from "../src/roblox.ts";
+import { inflateSync } from "node:zlib";
+import { previewOf, readSprite, toPng } from "../src/sprites.ts";
+import { checkKey, checkTaskPath, createTask, findPlace, getLogs, placeIdFrom, RobloxError, uploadImage } from "../src/roblox.ts";
 
 const config = { apiKey: "secret-key", universeId: "11", placeId: "22" };
 const taskPath = "universes/11/places/22/versions/7/luau-execution-sessions/abc-1/tasks/abc-1";
@@ -205,6 +207,7 @@ test("the key check names what is wrong", async () => {
     { name: "universe.place.luau-execution-session", operations: ["read", "write"] },
     { name: "universe", operations: ["write"] },
     { name: "universe.place", operations: ["write"] },
+    { name: "asset", operations: ["write"] },
   ];
   const calls = fakeRoblox(() => Response.json({ authorizedUserId: 234, enabled: true, expired: false, scopes }));
   assert.deepEqual(await checkKey(" secret-key\n"), { userId: "234", problems: [] });
@@ -213,7 +216,7 @@ test("the key check names what is wrong", async () => {
 
   fakeRoblox(() => Response.json({ enabled: true, expired: true, scopes: scopes.slice(0, 1) }));
   const { problems } = await checkKey("secret-key");
-  assert.equal(problems.length, 3);
+  assert.equal(problems.length, 4);
   assert.match(problems.join(), /expired.*universe permission.*universe\.place permission/);
 
   fakeRoblox(() => new Response("secret-key is bad", { status: 400 }));
@@ -221,6 +224,55 @@ test("the key check names what is wrong", async () => {
   fakeRoblox(() => new Response("", { status: 500 }));
   await assert.rejects(checkKey("secret-key"), RobloxError);
   assert.equal((await checkKey("")).problems.length, 1);
+});
+
+const slime = { name: "Slime", palette: { G: "#30c040", K: "#10204080" }, rows: [".G.", "KGK"] };
+
+test("a drawing becomes a real PNG", async () => {
+  const png = Buffer.from(await toPng(readSprite(slime)));
+  assert.equal(png.subarray(1, 4).toString(), "PNG");
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [3, 2]);
+  const length = png.readUInt32BE(33);
+  const green = [0x30, 0xc0, 0x40, 255];
+  const dark = [0x10, 0x20, 0x40, 0x80];
+  assert.deepEqual(
+    [...inflateSync(png.subarray(41, 41 + length))],
+    [0, 0, 0, 0, 0, ...green, 0, 0, 0, 0, 0, ...dark, ...green, ...dark],
+  );
+  const preview = previewOf(readSprite(slime));
+  assert.deepEqual([preview.width, preview.height], [126, 84]);
+  assert.deepEqual([...preview.data.subarray(0, 4)], [128, 128, 128, 255]);
+});
+
+test("mistakes in a drawing are all named", () => {
+  assert.throws(
+    () => readSprite({ name: "Bad", palette: { G: "green", AB: "#000000" }, rows: ["GG", "G", "?."] }),
+    /"green" is not a color.*"AB" can't be a palette key.*row 2 has 1/,
+  );
+  assert.throws(() => readSprite({ ...slime, rows: ["GG", "G", "?."] }), /row 2 has 1 characters, but row 1 has 2.*not in the palette: \?/);
+  assert.throws(() => readSprite({ ...slime, rows: [""] }), /must be from 1x1/);
+  assert.throws(() => readSprite({ ...slime, rows: ["G".repeat(65)] }), /must be from 1x1/);
+});
+
+test("a picture is uploaded as the user's own", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const done = { path: "operations/op-1", done: true, response: { assetId: 99, moderationResult: { moderationState: "Approved" } } };
+  const calls = fakeRoblox(() => Response.json({ path: "operations/op-1" }), () => Response.json(done));
+  const upload = uploadImage(config.apiKey, "234", "Slime", await toPng(readSprite(slime)));
+  await new Promise(setImmediate);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await upload, { assetId: "99", review: "Approved" });
+  const form = calls[0]!.init.body as FormData;
+  const details = JSON.parse(String(form.get("request")));
+  assert.deepEqual([details.assetType, details.creationContext.creator.userId], ["Image", "234"]);
+  assert.equal((form.get("fileContent") as File).type, "image/png");
+  assert.equal("content-type" in (calls[0]!.init.headers as Record<string, string>), false);
+  assert.match(calls[1]!.url, /assets\/v1\/operations\/op-1$/);
+
+  fakeRoblox(() => Response.json({ path: "operations/op-1", done: true, error: { message: "bad file" } }));
+  await assert.rejects(uploadImage(config.apiKey, "234", "Slime", new Uint8Array()), /did not accept the picture: bad file/);
+  fakeRoblox(() => new Response("", { status: 403 }));
+  await assert.rejects(uploadImage(config.apiKey, "234", "Slime", new Uint8Array()), /asset:write/);
 });
 
 test("playtest results are unpacked, however Roblox quotes them", () => {

@@ -21,6 +21,7 @@ const MAX_LIMIT_WAIT_MS = 40_000;
 const MAX_START_WAIT_MS = 70_000;
 
 const LUAU_PERMISSION = "universe.place.luau-execution-session:write";
+const ASSET_PERMISSION = "asset:write";
 
 /** The API key, and the place to work on. */
 export interface RobloxConfig {
@@ -64,6 +65,7 @@ const PERMISSIONS = [
   { scope: "universe.place.luau-execution-session", operation: "read", use: "read test results" },
   { scope: "universe", operation: "write", use: "create new games" },
   { scope: "universe.place", operation: "write", use: "name new games" },
+  { scope: "asset", operation: "write", use: "upload sprites" },
 ];
 
 /** Asks Roblox about the key, without using it on any game. An empty list of problems is good. */
@@ -234,6 +236,52 @@ export async function renamePlace(config: RobloxConfig, displayName: string): Pr
   );
 }
 
+// ---- Uploading pictures (Assets API) ----
+
+export interface UploadedImage {
+  assetId: string;
+  /** Roblox reviews every picture: "Approved", "Reviewing" or "Rejected". */
+  review: string;
+}
+
+/** Uploads a PNG to the user's account and waits until Roblox gives it an ID. */
+export async function uploadImage(apiKey: string, userId: string, name: string, png: Uint8Array<ArrayBuffer>): Promise<UploadedImage> {
+  // Docs: https://create.roblox.com/docs/cloud/guides/usage-assets
+  const form = new FormData();
+  const details = {
+    assetType: "Image",
+    displayName: name,
+    description: "Made with Pocket Studio",
+    creationContext: { creator: { userId } },
+  };
+  form.set("request", JSON.stringify(details));
+  form.set("fileContent", new Blob([png], { type: "image/png" }), "sprite.png");
+
+  interface Operation {
+    path: string;
+    done?: boolean;
+    error?: { message?: string };
+    response?: { assetId: string | number; moderationResult?: { moderationState?: string } };
+  }
+  let operation = await request<Operation>(apiKey, "POST", "/assets/v1/assets", { form, permission: ASSET_PERMISSION });
+  const id = lastPart(operation.path);
+  // Few checks with growing pauses, about 30 seconds in total: Cloudflare's free plan
+  // allows 50 outgoing requests per tool call, and several sprites share them.
+  for (const pause of [2000, 3000, 5000, 8000, 12_000]) {
+    if (operation.done) break;
+    await sleep(pause);
+    operation = await request<Operation>(apiKey, "GET", `/assets/v1/operations/${id}`, { permission: ASSET_PERMISSION });
+  }
+  if (operation.error) throw new RobloxError(`Roblox did not accept the picture: ${operation.error.message ?? "no reason given"}`);
+  if (!operation.done || !operation.response) {
+    throw new RobloxError("Roblox is still working on this picture. It may show up later in the Creator Dashboard under Development Items, so check there before uploading it again.");
+  }
+  return {
+    assetId: String(operation.response.assetId),
+    review: operation.response.moderationResult?.moderationState ?? "unknown",
+  };
+}
+
 // ---- Test servers (Game Server API, in beta) ----
 
 interface ServerTask {
@@ -289,9 +337,10 @@ export async function runOnTestServer(config: RobloxConfig, script: string, time
   }
 }
 
-function lastPart(path: string): string {
-  const id = path.split("/").at(-1) ?? "";
-  if (!/^[\w-]+$/.test(id)) throw new RobloxError("Roblox sent an unexpected answer about the test server.");
+/** The ID at the end of a path that Roblox sent, checked before it goes into a URL. */
+function lastPart(path: string | undefined): string {
+  const id = path?.split("/").at(-1) ?? "";
+  if (!/^[\w-]+$/.test(id)) throw new RobloxError("Roblox sent an unexpected answer.");
   return id;
 }
 
@@ -299,6 +348,8 @@ function lastPart(path: string): string {
 
 interface RequestOptions {
   body?: unknown;
+  /** Sent instead of a body, to upload a file. */
+  form?: FormData;
   /** The API key permission this needs, to mention if Roblox refuses. */
   permission?: string;
   /** How long to wait for a rate limit before giving up, in milliseconds. */
@@ -310,7 +361,7 @@ async function request<T>(
   apiKey: string,
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
-  { body, permission = LUAU_PERMISSION, maxLimitWait = MAX_LIMIT_WAIT_MS }: RequestOptions = {},
+  { body, form, permission = LUAU_PERMISSION, maxLimitWait = MAX_LIMIT_WAIT_MS }: RequestOptions = {},
 ): Promise<T> {
   if (!apiKey) throw new RobloxError("ROBLOX_API_KEY is not set. Add it in the Cloudflare dashboard, as described in the README.");
 
@@ -325,8 +376,9 @@ async function request<T>(
     try {
       response = await fetch(BASE_URL + path, {
         method,
-        headers: { "x-api-key": apiKey, "content-type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        // A form sets its own content type.
+        headers: { "x-api-key": apiKey, ...(form ? {} : { "content-type": "application/json" }) },
+        body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
         signal: AbortSignal.timeout(30_000),
       });
     } catch {

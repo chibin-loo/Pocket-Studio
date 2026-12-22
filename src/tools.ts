@@ -18,9 +18,11 @@ import {
   renamePlace,
   RobloxError,
   runOnTestServer,
+  uploadImage,
   waitForTask,
   type RobloxConfig,
 } from "./roblox.ts";
+import { MAX_SPRITE_SIZE, previewOf, readSprite, toBase64, toPng } from "./sprites.ts";
 
 const EDITING_ONLY =
   "Physics and the place's own scripts do NOT run in a task, so this is for building and editing, not playtesting. (Use the playtest tool for that.)";
@@ -69,7 +71,12 @@ const permissionsPage = (place: PlaceIds) =>
   `https://create.roblox.com/dashboard/creations/experiences/${place.universeId}/places/${place.placeId}/permissions`;
 const playPage = (place: PlaceIds) => `https://www.roblox.com/games/${place.placeId}`;
 
-const reply = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], isError });
+type Reply = {
+  content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+  isError: boolean;
+};
+
+const reply = (text: string, isError = false): Reply => ({ content: [{ type: "text", text }], isError });
 
 /** Answers with the outcome of a task. If it saved the place, adds the link the user needs next. */
 function replyWith(summary: TaskSummary) {
@@ -84,7 +91,7 @@ function replyWith(summary: TaskSummary) {
 }
 
 /** Runs a tool and turns any error into a message Claude can read and act on. */
-async function answer(work: () => Promise<ReturnType<typeof reply>>) {
+async function answer(work: () => Promise<Reply>): Promise<Reply> {
   try {
     return await work();
   } catch (error) {
@@ -110,6 +117,7 @@ export function createServer(): McpServer {
 To make a game:
 1. Pick the place. Use list_games for an existing game or create_game for a new one, then pass its place_id to every tool. Without place_id, tools use the owner's default place, so make sure that is the one they mean.
 2. For an existing game, start with read_scripts on "game", which returns all of its code in one run. Build with a few large run_luau calls with save=true: first the map, then the scripts. Every run starts from the latest saved version, so unsaved changes are lost. Create scripts with Instance.new and set their Source. Put server code in ServerScriptService, shared modules and RemoteEvents in ReplicatedStorage, client code in StarterPlayer.StarterPlayerScripts, and screens in StarterGui. Anchor the map, include a SpawnLocation, and make controls and screens work by touch.
+   For 2D characters, items and icons, draw them with create_sprites.
 3. Use playtest to check that the server scripts run without errors. Then fix everything it finds in one write_scripts call.
 4. Give the user the play link. It opens the Roblox app. Only a real player can check movement, client scripts and screens, so ask them what they see.
 
@@ -239,6 +247,62 @@ With save=true (the default), the code is checked for syntax errors and then the
         }
         const script = writeScriptsScript(scripts);
         return replyWith(await run(place_id, save ? withSave(script) : script));
+      }),
+  );
+
+  server.registerTool(
+    "create_sprites",
+    {
+      title: "Create sprites",
+      description: `Draw pixel art and upload it to the user's Roblox account, to use as enemies, items, icons or textures. Write each sprite as rows of text with one character per pixel. Returns an image ID and a preview picture for each one. Look at the preview, and draw it again if it doesn't look right. For an animation, draw each frame as a sprite of the same size, and switch the image from a script.
+
+Good sprites are 16x16 to 32x32, have a dark outline, 2 or 3 shades per color with light from the top, and a clear shape. Count the characters: all rows must be equally long.
+
+Then use run_luau to put it in the game. For a flat enemy that always faces the player, give an invisible Part (which does the moving and touching) a BillboardGui with its Size in studs through UDim2.fromScale, and in it an ImageLabel of size UDim2.fromScale(1, 1) with BackgroundTransparency = 1. For a picture on a surface, use a Decal. Set Image (or Texture on a Decal) to the "image" value from the result, and ResampleMode = Enum.ResamplerMode.Pixelated so that it stays sharp. Roblox reviews every picture, so it may be invisible until it is approved. This doesn't count towards the limit of 5 runs per minute.`,
+      inputSchema: z.object({
+        sprites: z
+          .array(
+            z.object({
+              name: z.string().min(1).max(50).describe("A simple name, such as Red slime."),
+              palette: z
+                .record(z.string(), z.string())
+                .describe('The color of each character, such as {"K": "#1a1a1a", "R": "#e03030"}. "." is always see-through. Add two digits for opacity: #e0303080.'),
+              rows: z.array(z.string()).min(1).max(MAX_SPRITE_SIZE).describe('Rows from top to bottom, such as ["..KK..", ".KRRK."].'),
+            }),
+          )
+          .min(1)
+          .max(6),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    ({ sprites }) =>
+      answer(async () => {
+        const drawings = sprites.map(readSprite); // finds every mistake before anything is uploaded
+        const apiKey = env.ROBLOX_API_KEY;
+        const { userId, problems } = await checkKey(apiKey);
+        if (!userId) throw new RobloxError(`The Roblox key doesn't work, so nothing was uploaded. ${problems.join(" ")}`);
+
+        // One sprite that fails must not hide the IDs of the others.
+        const results = await Promise.all(
+          drawings.map(async (drawing, index) => {
+            const { name } = sprites[index]!;
+            try {
+              const { assetId, review } = await uploadImage(apiKey, userId, name, await toPng(drawing));
+              return { name, image: `rbxassetid://${assetId}`, review };
+            } catch (error) {
+              if (!(error instanceof RobloxError)) console.error("Upload failed:", error);
+              return { name, error: error instanceof Error ? error.message : "Something went wrong." };
+            }
+          }),
+        );
+        const previews = await Promise.all(drawings.map(async (drawing) => toBase64(await toPng(previewOf(drawing)))));
+        return {
+          content: [
+            { type: "text", text: JSON.stringify(results) },
+            ...previews.map((data) => ({ type: "image" as const, data, mimeType: "image/png" })),
+          ],
+          isError: results.every((result) => "error" in result),
+        };
       }),
   );
 
