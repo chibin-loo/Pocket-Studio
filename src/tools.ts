@@ -83,7 +83,7 @@ function howToUse(uploads: UploadResult[]): string[] {
   return [
     ...(has("Model")
       ? [
-          'Put a model in the game with run_luau and save=true: local model = game:GetService("InsertService"):LoadAsset(assetId) returns a Model that contains it. Sizes are often wrong after an upload, so check model:GetExtentsSize() and correct it with model:ScaleTo(). Then set Anchored on every BasePart if it should stay in place, move it with model:PivotTo(), and set its Parent. If it can\'t be loaded, Roblox may still be reviewing it, so try again in a few minutes.',
+          'Put a model in the game with run_luau and save=true: local model = game:GetService("InsertService"):LoadAsset(assetId) returns a Model that contains it. Sizes are often wrong after an upload, so check model:GetExtentsSize() and correct it with model:ScaleTo(). Then set Anchored on every BasePart if it should stay in place, move it with model:PivotTo(), and set its Parent. Load several models in one run, each inside its own pcall, so that one that is still being reviewed doesn\'t stop the others. Try a missing one again in a few minutes.',
         ]
       : []),
     ...(has("Image")
@@ -116,21 +116,31 @@ async function answer(work: () => Promise<Reply>): Promise<Reply> {
   }
 }
 
-/** Runs a script on the latest version of a place and waits for the outcome. */
-async function run(requestedPlace: string | undefined, script: string): Promise<TaskSummary> {
-  const place = await choosePlace(requestedPlace);
-  const task = await waitForTask(place.apiKey, await createTask(place, script));
-  return summarize(place.apiKey, task);
-}
-
 /** Who is calling, and the address of this server. */
 export interface Caller {
   login: string;
+  app?: "claude" | "chatgpt";
   origin: string;
 }
 
+/**
+ * The longest waits for ChatGPT, in milliseconds. It gives up on a tool call after about
+ * two minutes and may then send it again, which would make the same change twice. OpenAI
+ * doesn't document this, so stay well below it. Claude uses the longer waits in roblox.ts.
+ */
+const CHATGPT_WAITS = { limit: 40_000, script: 40_000, playtest: 90_000 };
+
 /** Creates the MCP server. This is called for every request, so nothing is kept between calls. */
 export function createServer(caller: Caller): McpServer {
+  const waits = caller.app === "chatgpt" ? CHATGPT_WAITS : undefined;
+
+  /** Runs a script on the latest version of a place and waits for the outcome. */
+  async function run(requestedPlace: string | undefined, script: string): Promise<TaskSummary> {
+    const place = await choosePlace(requestedPlace);
+    const task = await waitForTask(place.apiKey, await createTask(place, script, waits?.limit), waits?.script);
+    return summarize(place.apiKey, task);
+  }
+
   const server = new McpServer(
     { name: "pocket-studio", version: "1.0.0" },
     {
@@ -139,7 +149,7 @@ export function createServer(caller: Caller): McpServer {
 To make a game:
 1. Pick the place. Use list_games for an existing game or create_game for a new one, then pass its place_id to every tool. Without place_id, tools use the owner's default place, so make sure that is the one they mean.
 2. For an existing game, start with read_scripts on "game", which returns all of its code in one run. Build with a few large run_luau calls with save=true: first the map, then the scripts. Every run starts from the latest saved version, so unsaved changes are lost. Create scripts with Instance.new and set their Source. Put server code in ServerScriptService, shared modules and RemoteEvents in ReplicatedStorage, client code in StarterPlayer.StarterPlayerScripts, and screens in StarterGui. Anchor the map, include a SpawnLocation, and make controls and screens work by touch.
-   For 2D characters, items and icons, draw them with create_sprites. For pictures and 3D models from ChatGPT or the user's phone, use upload_files, and find earlier ones with list_uploads.
+   Build simple 3D models, such as blocky pets, trees and crates, from Parts in run_luau: they need no file, no upload and no review by Roblox. Put several in one run, each as a Model with a PrimaryPart and WeldConstraints. For 2D characters, items and icons, draw them with create_sprites. For pictures and 3D models from ChatGPT or the user's phone, use upload_files, and find earlier ones with list_uploads.
 3. Use playtest to check that the server scripts run without errors. Then fix everything it finds in one write_scripts call.
 4. Give the user the play link. It opens the Roblox app. Only a real player can check movement, client scripts and screens, so ask them what they see.
 
@@ -181,7 +191,7 @@ The script runs with server permissions for up to 5 minutes. Instances can't be 
     ({ task_path }) =>
       answer(async () => {
         const apiKey = env.ROBLOX_API_KEY;
-        const task = await waitForTask(apiKey, await getTask(apiKey, checkTaskPath(task_path)));
+        const task = await waitForTask(apiKey, await getTask(apiKey, checkTaskPath(task_path)), waits?.script);
         return replyWith(await summarize(apiKey, task));
       }),
   );
@@ -304,13 +314,13 @@ Then use run_luau to put it in the game. For a flat enemy that always faces the 
           env,
           drawings.map((drawing, index) => ({
             name: sprites[index]!.name,
-            read: async () => ({ assetType: "Image", mimeType: "image/png", extension: "png", bytes: await toPng(drawing) }),
+            read: async () => ({ assetType: "Image", mimeType: "image/png", extension: "png", bytes: toPng(drawing) }),
           })),
         );
         const results = uploads.map((upload) =>
           "error" in upload ? upload : { name: upload.name, image: `rbxassetid://${upload.assetId}`, review: upload.review },
         );
-        const previews = await Promise.all(drawings.map(async (drawing) => toBase64(await toPng(previewOf(drawing)))));
+        const previews = drawings.map((drawing) => toBase64(toPng(previewOf(drawing))));
         return {
           content: [
             { type: "text", text: JSON.stringify(results) },
@@ -325,7 +335,7 @@ Then use run_luau to put it in the game. For a flat enemy that always faces the 
     "upload_files",
     {
       title: "Upload files",
-      description: `Upload 3D models (.glb, .fbx, .gltf) and pictures (PNG, JPEG) to the user's Roblox account, so that they can be used in games. Use it for files that you made in this chat or that the user attached.
+      description: `Upload 3D models (.glb, .fbx, .gltf) and pictures (PNG, JPEG) to the user's Roblox account, so that they can be used in games. Use it for files that you made in this chat or that the user attached. Simple blocky models don't need this: build those from Parts in run_luau.
 
 If you can pass files to tools, as ChatGPT can, put them in "files". For a new 3D model, first make a real .glb file, with its colors or textures inside and its front facing +Z, then pass that file. If you can't pass the file, call this without "files": you get a private upload link that works for an hour. Give it to the user, who can save the file to their phone, open the link and choose the file. Then find it with list_uploads.
 
@@ -403,7 +413,7 @@ Returns an assetId for each file and how to use it. This doesn't change any game
     ({ seconds, check, place_id }) =>
       answer(async () => {
         const place = await choosePlace(place_id);
-        const task = await runOnTestServer(place, playtestScript(check, seconds), seconds + 30);
+        const task = await runOnTestServer(place, playtestScript(check, seconds), seconds + 30, waits?.playtest);
         if (task.state !== "COMPLETE") {
           return reply(JSON.stringify({ state: task.state, error: task.error }), true);
         }

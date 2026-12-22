@@ -43,6 +43,8 @@ const ONLY_KNOWN_APPS = "This server only accepts connections from Claude and Ch
 /** What we remember about the signed-in user. It is stored encrypted. */
 export interface UserProps {
   login: string;
+  /** The app that this sign-in belongs to. Missing in sign-ins from before ChatGPT was supported. */
+  app?: "claude" | "chatgpt";
 }
 
 /** Turns away apps other than Claude and ChatGPT when they try to register. */
@@ -156,7 +158,8 @@ async function handleGitHubCallback(request: Request, env: Cloudflare.Env): Prom
     );
   }
 
-  const props: UserProps = { login: user.login };
+  const app = new URL(authRequest.redirectUri).hostname === "chatgpt.com" ? "chatgpt" : "claude";
+  const props: UserProps = { login: user.login, app };
   const { redirectTo } = await oauth.completeAuthorization({
     request: authRequest,
     userId: String(user.id),

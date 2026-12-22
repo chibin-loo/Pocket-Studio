@@ -16,6 +16,7 @@ const MAX_WAIT_MS = 60_000;
  * for the next minute, because that is the tightest limit. Together with MAX_WAIT_MS
  * this must stay below 240 seconds, when Claude gives up on a tool call.
  * Docs: https://claude.com/docs/connectors/building
+ * ChatGPT gives up sooner, so it gets the shorter waits in tools.ts.
  */
 const MAX_LIMIT_WAIT_MS = 40_000;
 const MAX_START_WAIT_MS = 70_000;
@@ -169,12 +170,12 @@ export function checkTaskPath(taskPath: string): string {
 }
 
 /** Starts a script on the latest version of the place. */
-export async function createTask(config: RobloxConfig, script: string): Promise<Task> {
+export async function createTask(config: RobloxConfig, script: string, maxLimitWait = MAX_START_WAIT_MS): Promise<Task> {
   return request<Task>(
     config.apiKey,
     "POST",
     `/cloud/v2/universes/${config.universeId}/places/${config.placeId}/luau-execution-session-tasks`,
-    { body: { script, timeout: SCRIPT_TIMEOUT }, permission: LUAU_PERMISSION, maxLimitWait: MAX_START_WAIT_MS },
+    { body: { script, timeout: SCRIPT_TIMEOUT }, permission: LUAU_PERMISSION, maxLimitWait },
   );
 }
 
@@ -302,7 +303,8 @@ interface ServerTask {
  * Starts a private test server, where the game's server scripts really run, then
  * runs a script on it and stops the server again.
  */
-export async function runOnTestServer(config: RobloxConfig, script: string, timeoutSeconds: number): Promise<ServerTask> {
+export async function runOnTestServer(config: RobloxConfig, script: string, timeoutSeconds: number, maxWaitMs = 180_000): Promise<ServerTask> {
+  const giveUp = Date.now() + maxWaitMs;
   const servers = `/game-runtime/v1/universes/${config.universeId}/places/${config.placeId}/game-servers`;
   const server = await request<{ path: string }>(config.apiKey, "POST", servers, {
     body: { serverType: "TEAM_TEST" },
@@ -329,7 +331,7 @@ export async function runOnTestServer(config: RobloxConfig, script: string, time
     }
 
     const taskId = lastPart(task.path);
-    const deadline = Date.now() + (timeoutSeconds + 15) * 1000;
+    const deadline = Math.min(giveUp, Date.now() + (timeoutSeconds + 15) * 1000);
     while (!isFinished(task)) {
       if (Date.now() > deadline) throw new RobloxError("The test server did not finish in time. Try again with fewer seconds.");
       await sleep(3000);

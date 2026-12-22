@@ -60,12 +60,21 @@ export function downloader(): (link: string) => Promise<AssetFile> {
 }
 
 async function download(link: string, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
-  if (!URL.canParse(link) || new URL(link).protocol !== "https:") throw new RobloxError("The link to the file must start with https://.");
+  if (!URL.canParse(link) || new URL(link).protocol !== "https:") {
+    // ChatGPT sometimes sends the file's path on its own computer, such as /mnt/data/pet.glb.
+    throw new RobloxError(
+      "This is not an https:// link, so the file itself didn't arrive. Pass the file from the chat, not its path. If that doesn't work, call upload_files without files, and give the user the upload link and the file to save.",
+    );
+  }
   let response: Response;
   const parts: Uint8Array<ArrayBuffer>[] = [];
   try {
     response = await fetch(link, { signal: AbortSignal.timeout(20_000) });
     if (response.ok && response.body) {
+      // Reading it in one go takes much less processing time, but is only safe if the size is known.
+      const announced = Number(response.headers.get("Content-Length"));
+      if (announced > maxBytes) throw new RobloxError(TOO_LARGE);
+      if (announced > 0 && !response.headers.has("Content-Encoding")) return new Uint8Array(await response.arrayBuffer());
       let size = 0;
       for await (const part of response.body as ReadableStream<Uint8Array<ArrayBuffer>>) {
         size += part.length;

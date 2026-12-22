@@ -18,8 +18,7 @@ const mcpEndpoint = {
     if (!isAllowedUser(env.ALLOWED_GITHUB_USERS, user?.login)) {
       return new Response("This GitHub account is not allowed to use this server.", { status: 403 });
     }
-    // The tools need these to make links to the upload page.
-    const caller = { login: user!.login, origin: new URL(request.url).origin };
+    const caller = { login: user!.login, app: user!.app, origin: new URL(request.url).origin };
     return createMcpHandler(() => createServer(caller))(request, env, ctx);
   },
 };

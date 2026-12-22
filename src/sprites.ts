@@ -1,5 +1,6 @@
 // Turns pixel art that Claude writes as text into real PNG pictures.
 
+import { crc32, deflateSync } from "node:zlib";
 import { RobloxError } from "./roblox.ts";
 
 /** A sprite as Claude draws it: one text character for each pixel. */
@@ -48,29 +49,36 @@ export function readSprite({ name, palette, rows }: Sprite): Pixels {
   if (problems.length > 0) {
     throw new RobloxError(`The sprite "${name}" has mistakes, so nothing was uploaded: ${problems.slice(0, 20).join("; ")}.`);
   }
-  return { width, height, data: Uint8Array.from(lines.flat().flatMap((pixel) => colors.get(pixel)!)) };
+  const data = new Uint8Array(width * height * 4);
+  lines.flat().forEach((pixel, index) => data.set(colors.get(pixel)!, index * 4));
+  return { width, height, data };
 }
 
 /** A bigger copy on a gray background, so that Claude can see what it drew. */
 export function previewOf({ width, height, data }: Pixels): Pixels {
   const scale = Math.max(1, Math.floor(PREVIEW_SIZE / Math.max(width, height)));
   const preview = { width: width * scale, height: height * scale, data: new Uint8Array(width * height * scale * scale * 4) };
-  for (let y = 0; y < preview.height; y++) {
-    for (let x = 0; x < preview.width; x++) {
-      const from = (Math.floor(y / scale) * width + Math.floor(x / scale)) * 4;
-      const to = (y * preview.width + x) * 4;
+  // Cloudflare's free plan allows little processing time, so this fills whole pixels and
+  // copies whole rows instead of going through every color of every pixel.
+  const pixels = new Uint32Array(preview.data.buffer);
+  const color = new Uint8Array(4);
+  const colorAsPixel = new Uint32Array(color.buffer);
+  color[3] = 255;
+  for (let y = 0; y < height; y++) {
+    const start = y * scale * preview.width;
+    for (let x = 0; x < width; x++) {
+      const from = (y * width + x) * 4;
       const opacity = data[from + 3]! / 255;
-      for (let part = 0; part < 3; part++) {
-        preview.data[to + part] = data[from + part]! * opacity + PREVIEW_BACKGROUND * (1 - opacity);
-      }
-      preview.data[to + 3] = 255;
+      for (let part = 0; part < 3; part++) color[part] = data[from + part]! * opacity + PREVIEW_BACKGROUND * (1 - opacity);
+      pixels.fill(colorAsPixel[0]!, start + x * scale, start + (x + 1) * scale);
     }
+    for (let copy = 1; copy < scale; copy++) pixels.copyWithin(start + copy * preview.width, start, start + preview.width);
   }
   return preview;
 }
 
 /** Writes a PNG file. Format: https://www.w3.org/TR/png-3/ */
-export async function toPng({ width, height, data }: Pixels): Promise<Uint8Array<ArrayBuffer>> {
+export function toPng({ width, height, data }: Pixels): Uint8Array<ArrayBuffer> {
   const header = new Uint8Array(13);
   const view = new DataView(header.buffer);
   view.setUint32(0, width);
@@ -81,15 +89,20 @@ export async function toPng({ width, height, data }: Pixels): Promise<Uint8Array
   const rowLength = width * 4;
   const lines = new Uint8Array((rowLength + 1) * height);
   for (let y = 0; y < height; y++) lines.set(data.subarray(y * rowLength, (y + 1) * rowLength), y * (rowLength + 1) + 1);
-  const compressed = new Response(new Blob([lines]).stream().pipeThrough(new CompressionStream("deflate")));
 
   const parts = [
     Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
     chunk("IHDR", header),
-    chunk("IDAT", new Uint8Array(await compressed.arrayBuffer())),
+    chunk("IDAT", deflateSync(lines)),
     chunk("IEND", new Uint8Array()),
   ];
-  return new Uint8Array(await new Blob(parts).arrayBuffer());
+  const png = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  let position = 0;
+  for (const part of parts) {
+    png.set(part, position);
+    position += part.length;
+  }
+  return png;
 }
 
 /** One part of a PNG file: its length, type and content, then a checksum. */
@@ -101,15 +114,6 @@ function chunk(type: string, content: Uint8Array): Uint8Array<ArrayBuffer> {
   bytes.set(content, 8);
   view.setUint32(content.length + 8, crc32(bytes.subarray(4, content.length + 8)));
   return bytes;
-}
-
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 export function toBase64(bytes: Uint8Array): string {

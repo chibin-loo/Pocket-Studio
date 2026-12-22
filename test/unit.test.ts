@@ -230,7 +230,7 @@ test("the key check names what is wrong", async () => {
 const slime = { name: "Slime", palette: { G: "#30c040", K: "#10204080" }, rows: [".G.", "KGK"] };
 
 test("a drawing becomes a real PNG", async () => {
-  const png = Buffer.from(await toPng(readSprite(slime)));
+  const png = Buffer.from(toPng(readSprite(slime)));
   assert.equal(png.subarray(1, 4).toString(), "PNG");
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [3, 2]);
   const length = png.readUInt32BE(33);
@@ -259,7 +259,7 @@ test("a picture is uploaded as the user's own", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const done = { path: "operations/op-1", done: true, response: { assetId: 99, moderationResult: { moderationState: "Approved" } } };
   const calls = fakeRoblox(() => Response.json({ path: "operations/op-1" }), () => Response.json(done));
-  const file = readFile(await toPng(readSprite(slime)));
+  const file = readFile(toPng(readSprite(slime)));
   const upload = uploadAsset(config.apiKey, "234", "Slime", file);
   await new Promise(setImmediate);
   t.mock.timers.tick(2000);
@@ -312,19 +312,21 @@ test("uploads get a tidy name", () => {
 test("downloads are limited in size and only use https", async () => {
   await assert.rejects(downloader()("http://example.com/a.glb"), /https/);
   await assert.rejects(downloader()("file:///etc/passwd"), /https/);
+  await assert.rejects(downloader()("/mnt/data/pet.glb"), /not its path.*without files/);
   fakeRoblox(() => new Response("gone", { status: 403 }));
   await assert.rejects(downloader()("https://example.com/a.glb"), /403.*expired/);
 
   // Three files of 15 MB are fine one by one, but too much together.
-  const calls = fakeRoblox(() => {
-    const file = new Uint8Array(15 * 1024 * 1024);
-    file.set(bytesOf("glTF"));
-    return new Response(file);
-  });
-  const download = downloader();
-  const results = await Promise.allSettled(["a", "b", "c"].map((name) => download(`https://example.com/${name}`)));
-  assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled", "rejected"]);
-  assert.equal("x-api-key" in (calls[0]!.init.headers ?? {}), false);
+  // That must hold whether or not the size is announced.
+  const file = new Uint8Array(15 * 1024 * 1024);
+  file.set(bytesOf("glTF"));
+  for (const headers of [{}, { "content-length": String(file.length) }]) {
+    const calls = fakeRoblox(() => new Response(file, { headers }));
+    const download = downloader();
+    const results = await Promise.allSettled(["a", "b", "c"].map((name) => download(`https://example.com/${name}`)));
+    assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled", "rejected"]);
+    assert.equal("x-api-key" in (calls[0]!.init.headers ?? {}), false);
+  }
 });
 
 test("playtest results are unpacked, however Roblox quotes them", () => {

@@ -119,7 +119,7 @@ There are two ways to do it:
 **Before you start**
 
 - Finish [steps 1 to 3](#set-up-on-your-phone) first. ChatGPT uses the same server, so you don't deploy anything again.
-- **Check that your plan allows it.** OpenAI's [price list](https://chatgpt.com/pricing) includes custom servers ("developer mode") from Plus up, but its help pages only mention business plans. The button in part A shows whether you have it.
+- **Check that your plan allows it.** OpenAI's [price list](https://chatgpt.com/pricing) includes custom servers ("developer mode") from Plus up, but its help pages only mention business plans. The button in part A shows whether you have it. Some guides also say that Plus can only *read* with custom servers. If ChatGPT can look at your game but not change or upload anything, use [way 2](#way-2-use-an-upload-link) and let Claude do the building.
 - Use **Safari** (or Chrome on Android), because you can't add a server in the ChatGPT app.
 
 **Part A: Find the button**
@@ -153,9 +153,12 @@ There are two ways to do it:
 **Part D: Check that it works**
 
 1. Start a **new** chat in ChatGPT. Type `@`, choose **Pocket Studio**, and send: "Check my setup." ChatGPT should answer that your Roblox key works and has every permission.
-2. Then try one small upload:
+2. Then let it build something small. This shows that ChatGPT can change your game:
 
-   > "@Pocket Studio Make a low-poly treasure chest as a .glb file, upload it to Roblox, and put it next to the spawn in my game Pet World."
+   > "@Pocket Studio Build a blocky treasure chest from parts next to the spawn in my game Pet World, and save it."
+3. Then try a 3D model file. This shows that ChatGPT can hand over files:
+
+   > "@Pocket Studio Make a low-poly fox as a .glb file, upload it to Roblox, and put it next to the chest."
 
 ChatGPT asks before it changes or uploads something. Tap to confirm.
 
@@ -176,10 +179,12 @@ The link works for one hour without signing in, so don't share it.
 
 ### Tips for using both
 
+- **Ask for several things in one message**, such as all pets of one egg. That takes fewer runs than one pet at a time.
 - **Name the game every time.** Claude and ChatGPT can't see each other's chats, but both can look inside your game.
 - **Let one finish before you ask the other.** If both save at the same time, one can undo the other's changes. They also share the limit of about 5 runs per minute.
 - **Say what belongs together.** Use the same names in both chats, such as "Forest Egg" and "Forest Fox".
-- **Expect simple 3D models.** ChatGPT makes them by writing code. That works well for blocky pets, crates and trees. For detailed characters, use another app that exports `.glb` or `.fbx`, and way 2.
+- **Ask for models "built from parts" when simple is fine.** Blocky pets, crates and trees then need no file, no upload and no review, so they show up right away.
+- **Expect simple 3D models.** ChatGPT makes model files by writing code, so they are simple too. For detailed characters, use another app that exports `.glb` or `.fbx`, and way 2.
 - **Know the file types.** Models can be `.glb`, `.fbx` or `.gltf`. Pictures can be PNG or JPEG. A file can be up to 20 MB.
 - **Give Roblox a few minutes.** It reviews every upload. Until that is done, a model may not load and a picture may be invisible.
 
@@ -278,6 +283,8 @@ Open the [Cloudflare dashboard](https://dash.cloudflare.com), then **Workers & P
 | "NOT saved" | Turn on the save setting for that place, close it in Roblox Studio, and check that it is under about 8 MB. If the message mentions syntax errors, ask Claude to fix them. |
 | ChatGPT doesn't have **Add custom MCP server** | Use the website, not the app. If it isn't there either, your plan doesn't include it. [An upload link](#way-2-use-an-upload-link) works instead. |
 | ChatGPT can't connect | Check that the address starts with `https://` and ends in `/mcp`, and that you chose **OAuth**. If it still fails, remove Pocket Studio on ChatGPT's plugins page and add it again. |
+| ChatGPT can look at the game but not change it | Your plan may only allow reading. Ask Claude to make the change, and use [an upload link](#way-2-use-an-upload-link) for files. |
+| ChatGPT says that a build is still running | ChatGPT only waits a short time for an answer. Say "check on it", and don't ask for the same change again. |
 | ChatGPT ignores Pocket Studio | Start a new chat, type `@` and choose **Pocket Studio** from the list. |
 | ChatGPT misses a new feature of your server | Open Pocket Studio on [ChatGPT's plugins page](https://chatgpt.com/plugins), tap **Refresh**, and start a new chat. |
 | "This link has expired" | Upload links work for one hour. Ask for a new one. |
