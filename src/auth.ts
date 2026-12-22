@@ -1,10 +1,10 @@
 // The sign-in pages. Only people in ALLOWED_GITHUB_USERS get through.
 //
 // How connecting works:
-//   1. Claude sends the user's browser to /authorize.
-//   2. We show a page asking whether to connect Claude.
+//   1. Claude or ChatGPT sends the user's browser to /authorize.
+//   2. We show a page asking whether to connect it.
 //   3. On "Allow", GitHub signs the user in and sends them back to /callback.
-//   4. We check the username against the list, and only then let Claude in.
+//   4. We check the username against the list, and only then let the app in.
 //
 // The OAuth library handles the security details: tokens, one-time codes, and
 // cookies that tie each step to the same browser.
@@ -18,25 +18,40 @@ import {
 import { isAllowedUser } from "./allowlist.ts";
 import { escapeHtml, html, htmlPage, page } from "./pages.ts";
 import { finishGitHubSetup, getGitHubApp, showGitHubSetup, showNextStep, type GitHubApp } from "./setup.ts";
+import { uploadPage } from "./uploads.ts";
 
 /**
  * The only addresses that access can be sent to, so that another site can't trick
  * you into connecting it. claude.ai is the one Claude uses, and covers the mobile app.
  */
-const ALLOWED_REDIRECTS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"];
+const ALLOWED_REDIRECTS = [
+  "https://claude.ai/api/mcp/auth_callback",
+  "https://claude.com/api/mcp/auth_callback",
+  "https://chatgpt.com/connector_platform_oauth_redirect",
+];
+/**
+ * ChatGPT may also use an address with an ID that is different for each connection.
+ * Docs: https://developers.openai.com/apps-sdk/build/auth#redirect-url
+ */
+const CHATGPT_REDIRECT = /^https:\/\/chatgpt\.com\/connector\/oauth\/[\w-]+$/;
+
+export const isAllowedRedirect = (uri: unknown): boolean =>
+  typeof uri === "string" && (ALLOWED_REDIRECTS.includes(uri) || CHATGPT_REDIRECT.test(uri));
+
+const ONLY_KNOWN_APPS = "This server only accepts connections from Claude and ChatGPT.";
 
 /** What we remember about the signed-in user. It is stored encrypted. */
 export interface UserProps {
   login: string;
 }
 
-/** Turns away apps that aren't Claude when they try to register. */
+/** Turns away apps other than Claude and ChatGPT when they try to register. */
 export function rejectUnknownApps({ clientMetadata }: { clientMetadata: Record<string, unknown> }) {
   const redirects = clientMetadata.redirect_uris;
-  if (Array.isArray(redirects) && redirects.length > 0 && redirects.every((uri) => ALLOWED_REDIRECTS.includes(uri))) {
+  if (Array.isArray(redirects) && redirects.length > 0 && redirects.every(isAllowedRedirect)) {
     return undefined; // allowed
   }
-  return { code: "invalid_redirect_uri", description: "This server only accepts connections from Claude." };
+  return { code: "invalid_redirect_uri", description: ONLY_KNOWN_APPS };
 }
 
 /** Handles every page except /mcp and the endpoints the OAuth library provides. */
@@ -49,15 +64,16 @@ export const signInPages = {
       if (route === "GET /callback") return await handleGitHubCallback(request, env);
       if (route === "GET /setup") return showGitHubSetup(request, env);
       if (route === "GET /setup/done") return await finishGitHubSetup(request, env);
+      if (route === "GET /upload" || route === "POST /upload") return await uploadPage(request, env);
       if (route === "GET /") return await showNextStep(request, env);
       return page("Not found", "There is nothing at this address.", 404);
     } catch (error) {
       if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
       if (error instanceof AuthorizationError || error instanceof CimdFetchError) {
-        return page("Could not connect", "This sign-in link is invalid or has expired. Go back to Claude and try again.", 400);
+        return page("Could not connect", "This sign-in link is invalid or has expired. Go back to Claude or ChatGPT and try again.", 400);
       }
-      console.error("Sign-in failed:", error);
-      return page("Something went wrong", "Go back to Claude and try again.", 500);
+      console.error("Page failed:", error);
+      return page("Something went wrong", "Go back to your chat and try again.", 500);
     }
   },
 };
@@ -79,8 +95,8 @@ async function showConsentPage(request: Request, env: Cloudflare.Env): Promise<R
   }
   const oauth = env.OAUTH_PROVIDER;
   const authRequest = await oauth.parseAuthRequest(request);
-  if (!ALLOWED_REDIRECTS.includes(authRequest.redirectUri)) {
-    return page("Could not connect", "This server only accepts connections from Claude.", 400);
+  if (!isAllowedRedirect(authRequest.redirectUri)) {
+    return page("Could not connect", ONLY_KNOWN_APPS, 400);
   }
   const details = await oauth.describeConsent(authRequest);
   const consent = await oauth.beginConsent(authRequest);
@@ -198,8 +214,8 @@ async function sha256Base64Url(text: string): Promise<string> {
 function consentPage(details: ConsentDescription, handle: string): string {
   return html(
     `Let ${details.clientName} edit your Roblox games?`,
-    `<p>It will be able to run scripts in your games, save changes to them and create new games.</p>
-<p>Access will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>. Only continue if you just started connecting this from Claude.</p>
+    `<p>It will be able to run scripts in your games, save changes to them, create new games and upload files to your Roblox account.</p>
+<p>Access will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>. Only continue if you just started connecting this yourself.</p>
 <form method="post">
   <input type="hidden" name="handle" value="${escapeHtml(handle)}">
   <button name="decision" value="approve">Allow</button>

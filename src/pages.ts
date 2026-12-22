@@ -14,6 +14,8 @@ export function html(title: string, body: string): string {
   :root { color-scheme: light dark; }
   body { font: 1.0625rem/1.5 system-ui, sans-serif; max-width: 30rem; margin: 10vh auto; padding: 0 1.25rem; overflow-wrap: anywhere; }
   h1 { font-size: 1.5rem; line-height: 1.25; }
+  h2 { font-size: 1.2rem; margin-top: 2.5rem; }
+  input { font: inherit; max-width: 100%; margin-top: .5rem; }
   button, .button { font: inherit; padding: .75rem 1.5rem; margin: 0 .5rem .5rem 0; cursor: pointer; }
   .button { display: inline-block; border-radius: .5rem; background: #1f6feb; color: #fff; font-weight: 600; text-decoration: none; }
   code { user-select: all; -webkit-user-select: all; }

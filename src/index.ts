@@ -9,7 +9,6 @@ import { createServer } from "./tools.ts";
 
 const DAY = 24 * 60 * 60;
 
-const handleMcp = createMcpHandler(createServer);
 
 const mcpEndpoint = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext): Promise<Response> {
@@ -19,7 +18,9 @@ const mcpEndpoint = {
     if (!isAllowedUser(env.ALLOWED_GITHUB_USERS, user?.login)) {
       return new Response("This GitHub account is not allowed to use this server.", { status: 403 });
     }
-    return handleMcp(request, env, ctx);
+    // The tools need these to make links to the upload page.
+    const caller = { login: user!.login, origin: new URL(request.url).origin };
+    return createMcpHandler(() => createServer(caller))(request, env, ctx);
   },
 };
 
@@ -30,10 +31,12 @@ function createOAuthProvider(origin: string) {
     defaultHandler: signInPages,
     authorizeEndpoint: "/authorize",
     tokenEndpoint: "/token",
-    // Claude registers itself here the first time you connect.
+    // Claude and ChatGPT register themselves here the first time you connect.
     clientRegistrationEndpoint: "/register",
     clientRegistrationCallback: rejectUnknownApps,
     clientRegistrationTTL: undefined, // a registration never expires by itself
+    // Tells ChatGPT that it can stay signed in.
+    scopesSupported: ["offline_access"],
     // You stay signed in as long as you use the connector at least every 30 days.
     refreshTokenTTL: 30 * DAY,
     refreshTokenIdleTTL: 30 * DAY,

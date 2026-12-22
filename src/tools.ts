@@ -1,8 +1,9 @@
-// The tools Claude can use. Claude reads the descriptions to decide what to call.
+// The tools Claude and ChatGPT can use. They read the descriptions to decide what to call.
 
 import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { downloader, nameFor } from "./files.ts";
 import { listGames, listPublicGames, rememberGame, type Game } from "./games.ts";
 import { inspectScript, playtestScript, readScriptsScript, withSave, writeScriptsScript } from "./luau.ts";
 import { formatPlaytest, formatSummary, isFailure, summarize, type TaskSummary } from "./results.ts";
@@ -18,11 +19,11 @@ import {
   renamePlace,
   RobloxError,
   runOnTestServer,
-  uploadImage,
   waitForTask,
   type RobloxConfig,
 } from "./roblox.ts";
 import { MAX_SPRITE_SIZE, previewOf, readSprite, toBase64, toPng } from "./sprites.ts";
+import { listUploads, MAX_FILES, uploadAll, uploadLink, type Upload, type UploadResult } from "./uploads.ts";
 
 const EDITING_ONLY =
   "Physics and the place's own scripts do NOT run in a task, so this is for building and editing, not playtesting. (Use the playtest tool for that.)";
@@ -76,6 +77,21 @@ type Reply = {
   isError: boolean;
 };
 
+/** How to put uploads into a game. This is only sent when there is something to use it on. */
+function howToUse(uploads: UploadResult[]): string[] {
+  const has = (type: Upload["type"]) => uploads.some((upload) => "type" in upload && upload.type === type);
+  return [
+    ...(has("Model")
+      ? [
+          'Put a model in the game with run_luau and save=true: local model = game:GetService("InsertService"):LoadAsset(assetId) returns a Model that contains it. Sizes are often wrong after an upload, so check model:GetExtentsSize() and correct it with model:ScaleTo(). Then set Anchored on every BasePart if it should stay in place, move it with model:PivotTo(), and set its Parent. If it can\'t be loaded, Roblox may still be reviewing it, so try again in a few minutes.',
+        ]
+      : []),
+    ...(has("Image")
+      ? ['Use a picture as "rbxassetid://" followed by the assetId: as the Image of an ImageLabel, the Texture of a Decal, or the TextureID of a MeshPart. It may be invisible until Roblox has approved it.']
+      : []),
+  ];
+}
+
 const reply = (text: string, isError = false): Reply => ({ content: [{ type: "text", text }], isError });
 
 /** Answers with the outcome of a task. If it saved the place, adds the link the user needs next. */
@@ -107,8 +123,14 @@ async function run(requestedPlace: string | undefined, script: string): Promise<
   return summarize(place.apiKey, task);
 }
 
+/** Who is calling, and the address of this server. */
+export interface Caller {
+  login: string;
+  origin: string;
+}
+
 /** Creates the MCP server. This is called for every request, so nothing is kept between calls. */
-export function createServer(): McpServer {
+export function createServer(caller: Caller): McpServer {
   const server = new McpServer(
     { name: "pocket-studio", version: "1.0.0" },
     {
@@ -117,7 +139,7 @@ export function createServer(): McpServer {
 To make a game:
 1. Pick the place. Use list_games for an existing game or create_game for a new one, then pass its place_id to every tool. Without place_id, tools use the owner's default place, so make sure that is the one they mean.
 2. For an existing game, start with read_scripts on "game", which returns all of its code in one run. Build with a few large run_luau calls with save=true: first the map, then the scripts. Every run starts from the latest saved version, so unsaved changes are lost. Create scripts with Instance.new and set their Source. Put server code in ServerScriptService, shared modules and RemoteEvents in ReplicatedStorage, client code in StarterPlayer.StarterPlayerScripts, and screens in StarterGui. Anchor the map, include a SpawnLocation, and make controls and screens work by touch.
-   For 2D characters, items and icons, draw them with create_sprites.
+   For 2D characters, items and icons, draw them with create_sprites. For pictures and 3D models from ChatGPT or the user's phone, use upload_files, and find earlier ones with list_uploads.
 3. Use playtest to check that the server scripts run without errors. Then fix everything it finds in one write_scripts call.
 4. Give the user the play link. It opens the Roblox app. Only a real player can check movement, client scripts and screens, so ask them what they see.
 
@@ -278,22 +300,15 @@ Then use run_luau to put it in the game. For a flat enemy that always faces the 
     ({ sprites }) =>
       answer(async () => {
         const drawings = sprites.map(readSprite); // finds every mistake before anything is uploaded
-        const apiKey = env.ROBLOX_API_KEY;
-        const { userId, problems } = await checkKey(apiKey);
-        if (!userId) throw new RobloxError(`The Roblox key doesn't work, so nothing was uploaded. ${problems.join(" ")}`);
-
-        // One sprite that fails must not hide the IDs of the others.
-        const results = await Promise.all(
-          drawings.map(async (drawing, index) => {
-            const { name } = sprites[index]!;
-            try {
-              const { assetId, review } = await uploadImage(apiKey, userId, name, await toPng(drawing));
-              return { name, image: `rbxassetid://${assetId}`, review };
-            } catch (error) {
-              if (!(error instanceof RobloxError)) console.error("Upload failed:", error);
-              return { name, error: error instanceof Error ? error.message : "Something went wrong." };
-            }
-          }),
+        const uploads = await uploadAll(
+          env,
+          drawings.map((drawing, index) => ({
+            name: sprites[index]!.name,
+            read: async () => ({ assetType: "Image", mimeType: "image/png", extension: "png", bytes: await toPng(drawing) }),
+          })),
+        );
+        const results = uploads.map((upload) =>
+          "error" in upload ? upload : { name: upload.name, image: `rbxassetid://${upload.assetId}`, review: upload.review },
         );
         const previews = await Promise.all(drawings.map(async (drawing) => toBase64(await toPng(previewOf(drawing)))));
         return {
@@ -303,6 +318,70 @@ Then use run_luau to put it in the game. For a flat enemy that always faces the 
           ],
           isError: results.every((result) => "error" in result),
         };
+      }),
+  );
+
+  server.registerTool(
+    "upload_files",
+    {
+      title: "Upload files",
+      description: `Upload 3D models (.glb, .fbx, .gltf) and pictures (PNG, JPEG) to the user's Roblox account, so that they can be used in games. Use it for files that you made in this chat or that the user attached.
+
+If you can pass files to tools, as ChatGPT can, put them in "files". For a new 3D model, first make a real .glb file, with its colors or textures inside and its front facing +Z, then pass that file. If you can't pass the file, call this without "files": you get a private upload link that works for an hour. Give it to the user, who can save the file to their phone, open the link and choose the file. Then find it with list_uploads.
+
+Returns an assetId for each file and how to use it. This doesn't change any game and doesn't count towards the limit of 5 runs per minute.`,
+      inputSchema: z.object({
+        files: z
+          .array(
+            // ChatGPT only passes files if all four of these are here, and only these two are required.
+            // Docs: https://developers.openai.com/apps-sdk/reference
+            z.object({
+              download_url: z.string(),
+              file_id: z.string(),
+              mime_type: z.string().optional(),
+              file_name: z.string().optional(),
+            }),
+          )
+          .max(MAX_FILES)
+          .optional()
+          .describe("Files from this chat. Leave it out to get an upload link."),
+        names: z.array(z.string().max(50)).max(MAX_FILES).optional().describe("A simple name for each file, in the same order, such as Dragon."),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      _meta: { "openai/fileParams": ["files"] },
+    },
+    ({ files, names }) =>
+      answer(async () => {
+        if (!files?.length) {
+          const result = {
+            uploadLink: await uploadLink(env, caller.origin, caller.login),
+            nextStep: "Give the user this link. It works for one hour, and anyone who has it can upload, so it must stay private. When they say that they are done, call list_uploads.",
+          };
+          return reply(JSON.stringify(result));
+        }
+        const download = downloader();
+        const uploads = await uploadAll(
+          env,
+          files.map((file, index) => ({ name: nameFor(names?.[index], file.file_name), read: () => download(file.download_url) })),
+        );
+        const failed = uploads.every((upload) => "error" in upload);
+        return reply(JSON.stringify({ uploads, howToUse: howToUse(uploads) }), failed);
+      }),
+  );
+
+  server.registerTool(
+    "list_uploads",
+    {
+      title: "List uploads",
+      description:
+        "List the newest pictures, sprites and 3D models that were uploaded with Pocket Studio, from any chat in Claude or ChatGPT, with their assetId and how to use them. Use it after the user opened an upload link, or when they mention something they made earlier. An upload from the last minute may be missing. \"review\" is Roblox's answer at the time of the upload.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    () =>
+      answer(async () => {
+        const uploads = await listUploads(env.OAUTH_KV);
+        return reply(JSON.stringify({ uploads, howToUse: howToUse(uploads) }));
       }),
   );
 

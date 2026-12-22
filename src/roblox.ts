@@ -65,7 +65,7 @@ const PERMISSIONS = [
   { scope: "universe.place.luau-execution-session", operation: "read", use: "read test results" },
   { scope: "universe", operation: "write", use: "create new games" },
   { scope: "universe.place", operation: "write", use: "name new games" },
-  { scope: "asset", operation: "write", use: "upload sprites" },
+  { scope: "asset", operation: "write", use: "upload pictures and 3D models" },
 ];
 
 /** Asks Roblox about the key, without using it on any game. An empty list of problems is good. */
@@ -236,26 +236,33 @@ export async function renamePlace(config: RobloxConfig, displayName: string): Pr
   );
 }
 
-// ---- Uploading pictures (Assets API) ----
+// ---- Uploading pictures and 3D models (Assets API) ----
 
-export interface UploadedImage {
+export interface AssetFile {
+  assetType: "Image" | "Model";
+  mimeType: string;
+  extension: string;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
+export interface UploadedAsset {
   assetId: string;
-  /** Roblox reviews every picture: "Approved", "Reviewing" or "Rejected". */
+  /** Roblox reviews every upload: "Approved", "Reviewing" or "Rejected". */
   review: string;
 }
 
-/** Uploads a PNG to the user's account and waits until Roblox gives it an ID. */
-export async function uploadImage(apiKey: string, userId: string, name: string, png: Uint8Array<ArrayBuffer>): Promise<UploadedImage> {
+/** Uploads a file to the user's account and waits until Roblox gives it an ID. */
+export async function uploadAsset(apiKey: string, userId: string, name: string, file: AssetFile): Promise<UploadedAsset> {
   // Docs: https://create.roblox.com/docs/cloud/guides/usage-assets
   const form = new FormData();
   const details = {
-    assetType: "Image",
+    assetType: file.assetType,
     displayName: name,
     description: "Made with Pocket Studio",
     creationContext: { creator: { userId } },
   };
   form.set("request", JSON.stringify(details));
-  form.set("fileContent", new Blob([png], { type: "image/png" }), "sprite.png");
+  form.set("fileContent", new Blob([file.bytes], { type: file.mimeType }), `upload.${file.extension}`);
 
   interface Operation {
     path: string;
@@ -266,15 +273,15 @@ export async function uploadImage(apiKey: string, userId: string, name: string, 
   let operation = await request<Operation>(apiKey, "POST", "/assets/v1/assets", { form, permission: ASSET_PERMISSION });
   const id = lastPart(operation.path);
   // Few checks with growing pauses, about 30 seconds in total: Cloudflare's free plan
-  // allows 50 outgoing requests per tool call, and several sprites share them.
+  // allows 50 outgoing requests per tool call, and several files share them.
   for (const pause of [2000, 3000, 5000, 8000, 12_000]) {
     if (operation.done) break;
     await sleep(pause);
     operation = await request<Operation>(apiKey, "GET", `/assets/v1/operations/${id}`, { permission: ASSET_PERMISSION });
   }
-  if (operation.error) throw new RobloxError(`Roblox did not accept the picture: ${operation.error.message ?? "no reason given"}`);
+  if (operation.error) throw new RobloxError(`Roblox did not accept the file: ${operation.error.message ?? "no reason given"}`);
   if (!operation.done || !operation.response) {
-    throw new RobloxError("Roblox is still working on this picture. It may show up later in the Creator Dashboard under Development Items, so check there before uploading it again.");
+    throw new RobloxError("Roblox is still working on this file. It may show up later in the Creator Dashboard under Development Items, so check there before uploading it again.");
   }
   return {
     assetId: String(operation.response.assetId),

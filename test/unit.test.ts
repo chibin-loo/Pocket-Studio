@@ -7,7 +7,8 @@ import { luauString, parseInstancePath, SAVE_REPORT_KEY } from "../src/luau.ts";
 import { formatPlaytest, isFailure, summarize } from "../src/results.ts";
 import { inflateSync } from "node:zlib";
 import { previewOf, readSprite, toPng } from "../src/sprites.ts";
-import { checkKey, checkTaskPath, createTask, findPlace, getLogs, placeIdFrom, RobloxError, uploadImage } from "../src/roblox.ts";
+import { checkKey, checkTaskPath, createTask, findPlace, getLogs, placeIdFrom, RobloxError, uploadAsset } from "../src/roblox.ts";
+import { downloader, nameFor, readFile } from "../src/files.ts";
 
 const config = { apiKey: "secret-key", universeId: "11", placeId: "22" };
 const taskPath = "universes/11/places/22/versions/7/luau-execution-sessions/abc-1/tasks/abc-1";
@@ -258,7 +259,8 @@ test("a picture is uploaded as the user's own", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const done = { path: "operations/op-1", done: true, response: { assetId: 99, moderationResult: { moderationState: "Approved" } } };
   const calls = fakeRoblox(() => Response.json({ path: "operations/op-1" }), () => Response.json(done));
-  const upload = uploadImage(config.apiKey, "234", "Slime", await toPng(readSprite(slime)));
+  const file = readFile(await toPng(readSprite(slime)));
+  const upload = uploadAsset(config.apiKey, "234", "Slime", file);
   await new Promise(setImmediate);
   t.mock.timers.tick(2000);
   assert.deepEqual(await upload, { assetId: "99", review: "Approved" });
@@ -270,9 +272,59 @@ test("a picture is uploaded as the user's own", async (t) => {
   assert.match(calls[1]!.url, /assets\/v1\/operations\/op-1$/);
 
   fakeRoblox(() => Response.json({ path: "operations/op-1", done: true, error: { message: "bad file" } }));
-  await assert.rejects(uploadImage(config.apiKey, "234", "Slime", new Uint8Array()), /did not accept the picture: bad file/);
+  await assert.rejects(uploadAsset(config.apiKey, "234", "Slime", file), /did not accept the file: bad file/);
   fakeRoblox(() => new Response("", { status: 403 }));
-  await assert.rejects(uploadImage(config.apiKey, "234", "Slime", new Uint8Array()), /asset:write/);
+  await assert.rejects(uploadAsset(config.apiKey, "234", "Slime", file), /asset:write/);
+});
+
+const bytesOf = (text: string) => Uint8Array.from(text, (char) => char.charCodeAt(0));
+
+test("files are recognized by their content", () => {
+  const kind = (text: string) => {
+    const { assetType, mimeType } = readFile(bytesOf(text));
+    return [assetType, mimeType];
+  };
+  assert.deepEqual(kind("glTF\x02\0\0\0"), ["Model", "model/gltf-binary"]);
+  assert.deepEqual(kind("Kaydara FBX Binary  \0"), ["Model", "model/fbx"]);
+  assert.deepEqual(kind('\n{"asset":{"version":"2.0"},"buffers":[{"uri":"data:x"}]}'), ["Model", "model/gltf+json"]);
+  assert.deepEqual(kind("\x89PNG\r\n"), ["Image", "image/png"]);
+  assert.deepEqual(kind("\xff\xd8\xff\xe0"), ["Image", "image/jpeg"]);
+});
+
+test("files that Roblox can't use are explained", () => {
+  assert.throws(() => readFile(bytesOf("RIFF\x01\x02\x03\x04WEBPVP8 ")), /WebP/);
+  assert.throws(() => readFile(bytesOf("\0\0\0\x18ftypheic")), /HEIC/);
+  assert.throws(() => readFile(bytesOf("PK\x03\x04")), /zip/);
+  assert.throws(() => readFile(bytesOf('{"asset":{},"buffers":[{"uri":"model.bin"}]}')), /one \.glb file/);
+  assert.throws(() => readFile(bytesOf("<html>")), /must be \.glb/);
+  assert.throws(() => readFile(bytesOf("")), /empty/);
+  assert.throws(() => readFile(new Uint8Array(20 * 1024 * 1024 + 1)), /20 MB/);
+});
+
+test("uploads get a tidy name", () => {
+  assert.equal(nameFor(" Dragon ", "x.glb"), "Dragon");
+  assert.equal(nameFor("", "red_dragon.v2.glb"), "red dragon.v2");
+  assert.equal(nameFor(undefined, "/mnt/data/castle.fbx"), "castle");
+  assert.equal(nameFor(undefined, undefined), "Upload");
+  assert.equal(nameFor("🐉".repeat(60), undefined), "🐉".repeat(50));
+});
+
+test("downloads are limited in size and only use https", async () => {
+  await assert.rejects(downloader()("http://example.com/a.glb"), /https/);
+  await assert.rejects(downloader()("file:///etc/passwd"), /https/);
+  fakeRoblox(() => new Response("gone", { status: 403 }));
+  await assert.rejects(downloader()("https://example.com/a.glb"), /403.*expired/);
+
+  // Three files of 15 MB are fine one by one, but too much together.
+  const calls = fakeRoblox(() => {
+    const file = new Uint8Array(15 * 1024 * 1024);
+    file.set(bytesOf("glTF"));
+    return new Response(file);
+  });
+  const download = downloader();
+  const results = await Promise.allSettled(["a", "b", "c"].map((name) => download(`https://example.com/${name}`)));
+  assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled", "rejected"]);
+  assert.equal("x-api-key" in (calls[0]!.init.headers ?? {}), false);
 });
 
 test("playtest results are unpacked, however Roblox quotes them", () => {
