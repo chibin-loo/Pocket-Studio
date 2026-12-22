@@ -4,7 +4,7 @@ Make Roblox games by chatting with Claude on your phone. You don't need a comput
 
 > "Make me an obby with 10 stages, lava that resets you, and a stage counter. Test it and fix any errors."
 
-Pocket Studio is a small server that you run for free on Cloudflare. Claude connects to it, and it builds in your game through Roblox's official Open Cloud API.
+Pocket Studio is a small server that you run for free on Cloudflare. Claude connects to it, and it builds in your game through Roblox's official Open Cloud API. You can also [connect ChatGPT](#use-chatgpt-too), for example to make pictures and 3D models.
 
 **Setup has three steps, all on your phone:** [make a key](#step-1-make-a-roblox-key), [deploy](#step-2-put-your-server-online), [connect Claude](#step-3-connect-claude).
 
@@ -96,6 +96,93 @@ New games are private at first. To let others play, change that in the [Creator 
 
 To continue another day, just say "continue my game Lava Run". Claude can find the games it made and your public games. For a private game that was made elsewhere, paste its link into the chat, and [turn on saving](#work-on-a-game-you-already-have) first.
 
+## Use ChatGPT too
+
+This is optional. Claude and ChatGPT can work on the same game from your phone. For example:
+
+> **To Claude:** "In my game Pet World, add a currency system. Players earn coins and spend them on eggs."
+>
+> **To ChatGPT:** "@Pocket Studio In my game Pet World, make low-poly models and icons for the three pets in the Forest Egg, and add them to the game."
+
+Every upload is remembered, so either one can use what the other made.
+
+There are two ways to do it:
+
+| | Way 1: connect ChatGPT | Way 2: upload link |
+| --- | --- | --- |
+| What you do | Just chat | Save the file, open a link, choose the file |
+| Who puts it in the game | ChatGPT | Claude |
+| ChatGPT plan | One that allows custom servers | Any |
+
+### Way 1: Connect ChatGPT
+
+**Before you start**
+
+- Finish [steps 1 to 3](#set-up-on-your-phone) first. ChatGPT uses the same server, so you don't deploy anything again.
+- **Check that your plan allows it.** OpenAI's [price list](https://chatgpt.com/pricing) includes custom servers ("developer mode") from Plus up, but its help pages only mention business plans. The button in part A shows whether you have it.
+- Use **Safari** (or Chrome on Android), because you can't add a server in the ChatGPT app.
+
+**Part A: Find the button**
+
+1. Open your server's address, the one that ends in `.workers.dev`, and scroll down to **Also use ChatGPT**.
+2. Copy the address shown there. It ends in `/mcp`, and ChatGPT needs that ending.
+3. Tap **ChatGPT's plugins page**, and sign in with the account that has your plan. If the ChatGPT app opens instead, go back to Safari and type `chatgpt.com/plugins`.
+4. Tap **+**. You should see **Add custom MCP server**.
+
+   If you don't, tap the page menu in Safari's address bar and choose **Request Desktop Website**, or try on a computer. If it still isn't there, your plan doesn't have it. Use [way 2](#way-2-use-an-upload-link).
+
+**Part B: Add your server**
+
+1. Tap **Add custom MCP server** and fill in the form:
+
+   | Box | What to enter |
+   | --- | --- |
+   | Name | `Pocket Studio` |
+   | Description | `Builds my Roblox games` |
+   | Server URL | The address you copied, ending in `/mcp` |
+   | Authentication | **OAuth**. Leave any other sign-in boxes empty. |
+2. Read the warning and tap **I understand and want to continue**. ChatGPT shows it for every custom server. This one is your own.
+3. Tap **Create as a plugin**.
+
+**Part C: Install it and sign in**
+
+1. On the plugins page, find **Pocket Studio** among your personal plugins. Open it and tap **+** to install it.
+2. When your server's page asks **Let ChatGPT edit your Roblox games?**, tap **Allow**. ChatGPT may ask for this now or when you first use it.
+3. Sign in to GitHub if it asks, with the username you put in `ALLOWED_GITHUB_USERS`.
+
+**Part D: Check that it works**
+
+1. Start a **new** chat in ChatGPT. Type `@`, choose **Pocket Studio**, and send: "Check my setup." ChatGPT should answer that your Roblox key works and has every permission.
+2. Then try one small upload:
+
+   > "@Pocket Studio Make a low-poly treasure chest as a .glb file, upload it to Roblox, and put it next to the spawn in my game Pet World."
+
+ChatGPT asks before it changes or uploads something. Tap to confirm.
+
+Plugins also work in the ChatGPT app, but OpenAI doesn't say whether that includes ones you add yourself. Type `@` in the app to find out. If Pocket Studio isn't there, keep using chatgpt.com in Safari.
+
+**If ChatGPT makes a file but can't upload it**, ask it: "Give me a Pocket Studio upload link." Then save the file to your phone and continue with step 3 of way 2.
+
+### Way 2: Use an upload link
+
+This works with any ChatGPT plan, and with files from any other app.
+
+1. Ask ChatGPT for a picture or a `.glb` model, and save it to your phone.
+2. Tell Claude: "Give me a Pocket Studio upload link."
+3. Open the link, choose the file, give it a name such as `Forest Fox`, and tap **Upload**. You can choose up to 4 files at once.
+4. Tell Claude: "Put the Forest Fox I uploaded in my game Pet World, as a pet from the Forest Egg."
+
+The link works for one hour without signing in, so don't share it.
+
+### Tips for using both
+
+- **Name the game every time.** Claude and ChatGPT can't see each other's chats, but both can look inside your game.
+- **Let one finish before you ask the other.** If both save at the same time, one can undo the other's changes. They also share the limit of about 5 runs per minute.
+- **Say what belongs together.** Use the same names in both chats, such as "Forest Egg" and "Forest Fox".
+- **Expect simple 3D models.** ChatGPT makes them by writing code. That works well for blocky pets, crates and trees. For detailed characters, use another app that exports `.glb` or `.fbx`, and way 2.
+- **Know the file types.** Models can be `.glb`, `.fbx` or `.gltf`. Pictures can be PNG or JPEG. A file can be up to 20 MB.
+- **Give Roblox a few minutes.** It reviews every upload. Until that is done, a model may not load and a picture may be invisible.
+
 ## See your progress
 
 You don't need Roblox Studio. There are three ways to look at your game:
@@ -108,6 +195,8 @@ You can also open the game in Roblox Studio on a computer to look around. Close 
 
 ## What Claude can do
 
+ChatGPT can do the same if you connect it.
+
 | Tool | What it does | Can change a game? |
 | --- | --- | --- |
 | `create_game` | Creates a new game | Makes a new one |
@@ -117,6 +206,8 @@ You can also open the game in Roblox Studio on a computer to look around. Close 
 | `read_scripts` | Reads many scripts, or all of the game's code, at once | No |
 | `inspect_place` | Lists what is in the game | No |
 | `create_sprites` | Draws pixel art and uploads it to your Roblox account | No |
+| `upload_files` | Uploads 3D models and pictures to your Roblox account, or makes an upload link | No |
+| `list_uploads` | Finds what was uploaded before, from Claude or ChatGPT | No |
 | `playtest` | Runs the game on a private test server and reports errors | No |
 | `get_task` | Checks on a build that takes longer | No |
 | `check_setup` | Checks your Roblox key and says how to fix it | No |
@@ -155,9 +246,9 @@ If your scripts use DataStores, which hold real player data, then `run_luau` and
 | `universe.place.luau-execution-session` **read** and **write** | Build, edit and test |
 | `universe` **write** | Create new games |
 | `universe.place` **write** | Name new games |
-| `asset` **write** | Upload sprites that Claude draws |
+| `asset` **write** | Upload sprites, pictures and 3D models |
 
-To limit the key to one game that you already have, turn on **Restrict by Experience**, choose that game, and keep only the first permission. Claude then can't create games or sprites, and your server's page will list the other permissions as missing. That is fine.
+To limit the key to one game that you already have, turn on **Restrict by Experience**, choose that game, and keep only the first permission. Claude then can't create games or upload anything, and your server's page will list the other permissions as missing. That is fine.
 
 ## Change something later
 
@@ -180,11 +271,17 @@ Open the [Cloudflare dashboard](https://dash.cloudflare.com), then **Workers & P
 | "The GitHub account ... may not use this server" | `ALLOWED_GITHUB_USERS` must be your exact GitHub username. Correct it in Cloudflare. |
 | It worked before, but not after a long break | Roblox turns off keys that weren't used for 60 days. Open your [keys](https://create.roblox.com/dashboard/credentials), edit the key, turn it off and on again, and save. |
 | "Roblox rejected the API key (401)" | The key has expired or is mistyped. Try the step above first. If that doesn't help, make a new key and replace it in Cloudflare. |
-| A sprite is invisible in the game | Roblox reviews every picture first. Wait a few minutes, then join the game again. |
-| Claude can't upload sprites | Your key may be from before this was added. Open your [keys](https://create.roblox.com/dashboard/credentials), edit the key, add **asset** with **write**, and save. The key itself stays the same. |
+| A sprite, picture or model is missing in the game | Roblox reviews every upload first. Wait a few minutes, then join the game again. |
+| Uploads don't work | Your key may be from before this was added. Open your [keys](https://create.roblox.com/dashboard/credentials), edit the key, add **asset** with **write**, and save. The key itself stays the same. |
 | "That is a share link" | Links from the Roblox app's Share button don't say which game they are for. Paste [this address](#work-on-a-game-you-already-have) instead. |
 | "The API key is not allowed to do this (403)" | The key is missing the permission named in the message, or it is limited to another game. |
 | "NOT saved" | Turn on the save setting for that place, close it in Roblox Studio, and check that it is under about 8 MB. If the message mentions syntax errors, ask Claude to fix them. |
+| ChatGPT doesn't have **Add custom MCP server** | Use the website, not the app. If it isn't there either, your plan doesn't include it. [An upload link](#way-2-use-an-upload-link) works instead. |
+| ChatGPT can't connect | Check that the address starts with `https://` and ends in `/mcp`, and that you chose **OAuth**. If it still fails, remove Pocket Studio on ChatGPT's plugins page and add it again. |
+| ChatGPT ignores Pocket Studio | Start a new chat, type `@` and choose **Pocket Studio** from the list. |
+| ChatGPT misses a new feature of your server | Open Pocket Studio on [ChatGPT's plugins page](https://chatgpt.com/plugins), tap **Refresh**, and start a new chat. |
+| "This link has expired" | Upload links work for one hour. Ask for a new one. |
+| A model is far too big or too small | Tell Claude, for example "make the chest as tall as a player". |
 | Claude can't connect | Remove the connector, open your server's address, and tap **Add to Claude** again. |
 | **Add to Claude** doesn't fill in anything | In Safari, go to `claude.ai/customize/connectors`, tap **Add**, then **Add custom connector**. Enter your server's address with `/mcp` at the end. |
 | GitHub sign-in stopped working | Add `/setup` to your server's address and open it, to make a new GitHub app. |
@@ -194,8 +291,9 @@ Open the [Cloudflare dashboard](https://dash.cloudflare.com), then **Workers & P
 
 - Nobody can use the tools without signing in to GitHub with a username on your list. The list is checked on every request. If it is empty, nobody gets in.
 - Anyone can open your server's page, but it only accepts a GitHub app that belongs to someone on your list.
-- Only Claude's own address can receive access, so another site can't trick you into connecting it.
-- Your Roblox key is stored encrypted by Cloudflare. It is never in the code or the logs, and Claude never sees it.
+- Only the addresses of Claude and ChatGPT can receive access, so another site can't trick you into connecting it.
+- Your Roblox key is stored encrypted by Cloudflare. It is never in the code or the logs, and Claude and ChatGPT never see it.
+- An upload link can only be made by someone who is signed in. It can upload files to your Roblox account for one hour, and can't do anything else.
 
 If someone on the list changes their GitHub username, update the list. GitHub lets other people claim old names.
 
@@ -226,10 +324,12 @@ Optional settings:
 | `src/auth.ts` | The consent page and GitHub sign-in |
 | `src/setup.ts` | The guided setup pages |
 | `src/allowlist.ts` | The username check |
-| `src/tools.ts` | The tools, and the instructions Claude reads |
+| `src/tools.ts` | The tools, and the instructions that Claude and ChatGPT read |
 | `src/luau.ts` | The Luau code that runs in your game |
 | `src/roblox.ts` | Talks to Roblox's API |
 | `src/sprites.ts` | Turns pixel art into PNG pictures |
+| `src/uploads.ts` | The upload page, and the list of earlier uploads |
+| `src/files.ts` | Checks and downloads files for an upload |
 | `src/results.ts` | Turns a finished task into Claude's answer |
 | `src/games.ts` | Finds the user's games |
 | `src/pages.ts` | The look of the web pages |
